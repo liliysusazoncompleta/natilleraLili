@@ -3,9 +3,10 @@ import { Alert, Box, Card, CardContent, CircularProgress, Table, TableBody, Tabl
 import { api } from "../api";
 import { useAuthStore } from "../store";
 import FilterBar from "../components/FilterBar";
+import { formatDateValue } from "../localization";
 
 const money = (value) => new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 }).format(Number(value || 0));
-const dateLabel = (value) => value ? new Intl.DateTimeFormat("es-CO", { dateStyle: "medium" }).format(new Date(value)) : "—";
+const dateLabel = (value) => formatDateValue(value, { dateOnly: true });
 
 export default function Debts() {
   const user = useAuthStore((state) => state.user);

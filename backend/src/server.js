@@ -17,6 +17,7 @@ import { summarizeLoanPayments } from "./debt-summary.js";
 import { loadSettlement, saveSettlement } from "./liquidation.js";
 import { calculateActivityGains, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
+import { parseCalendarDate } from "./calendar-date.js";
 import {
   calculateRaffleDistribution,
   isRaffleDateInVigencia,
@@ -589,6 +590,12 @@ app.post("/api/ahorros", requirePermission("ahorros", "crear"), requireAdmin, as
     if (!req.body.memberId || !vigenciaId || !Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ error: "Socio, vigencia y monto válido son obligatorios" });
     }
+    let savingDate;
+    try {
+      savingDate = req.body.date ? parseCalendarDate(req.body.date, "la fecha del ahorro") : undefined;
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
     const result = await prisma.$transaction(async (tx) => {
       const period = await tx.vigencia.findFirst({ where: { id: vigenciaId, deletedAt: null, status: "ABIERTA" } });
       if (!period) {
@@ -609,7 +616,7 @@ app.post("/api/ahorros", requirePermission("ahorros", "crear"), requireAdmin, as
           memberId: req.body.memberId,
           vigenciaId,
           amount,
-          date: req.body.date ? new Date(req.body.date) : undefined,
+          date: savingDate,
           observation: req.body.observation
         }
       });
@@ -623,6 +630,35 @@ app.post("/api/ahorros", requirePermission("ahorros", "crear"), requireAdmin, as
     if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);
   }
+});
+
+app.patch("/api/ahorros/:id", requirePermission("ahorros", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    const data = {};
+    if (req.body.date !== undefined) {
+      try {
+        data.date = parseCalendarDate(req.body.date, "la fecha del ahorro");
+      } catch (error) {
+        return res.status(400).json({ error: error.message });
+      }
+    }
+    if (req.body.observation !== undefined) {
+      if (req.body.observation !== null && typeof req.body.observation !== "string") {
+        return res.status(400).json({ error: "La observación debe ser texto" });
+      }
+      data.observation = req.body.observation;
+    }
+    if (!Object.keys(data).length) return res.status(400).json({ error: "Indique la fecha o la observación que desea modificar" });
+
+    const existing = await prisma.saving.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    if (!existing) return res.status(404).json({ error: "No se encontró el ahorro" });
+    const item = await prisma.saving.update({ where: { id: existing.id }, data });
+    await audit(req, "UPDATE", "saving", item.id, {
+      date: item.date,
+      observation: item.observation
+    });
+    res.json(item);
+  } catch (error) { next(error); }
 });
 
 app.get("/api/prestamos", requirePermission("prestamos", "consultar"), async (req, res, next) => {

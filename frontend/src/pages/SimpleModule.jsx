@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Alert, Box, Button, Card, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, TextField, Typography, Table, TableHead, TableRow, TableCell, TableBody } from "@mui/material";
 import { api } from "../api";
 import { useAuthStore } from "../store";
-import { displayValue, isInternalIdentifierField, labelForField } from "../localization";
+import { dateInputValue, displayValue, formatDateValue, isInternalIdentifierField, labelForField } from "../localization";
 import FilterBar from "../components/FilterBar";
 
 export default function SimpleModule({ title, endpoint, fields = [], filterConfig = [] }) {
@@ -40,8 +40,8 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
     const values = {
       year: String(item.year),
       collectionFrequencyDays: String(item.collectionFrequencyDays),
-      startDate: new Date(item.startDate).toISOString().slice(0, 10),
-      lastPaymentDate: new Date(item.lastPaymentDate).toISOString().slice(0, 10)
+      startDate: dateInputValue(item.startDate),
+      lastPaymentDate: dateInputValue(item.lastPaymentDate)
     };
     setError("");
     setEditing(item);
@@ -142,6 +142,18 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
     setOpen(true);
   }
 
+  function openEditSaving(item) {
+    const values = {
+      date: dateInputValue(item.date),
+      observation: item.observation || ""
+    };
+    setError("");
+    setEditing(item);
+    setForm(values);
+    setOriginalForm(values);
+    setOpen(true);
+  }
+
   const termsLocked = editing && (
     editing.status !== "ACTIVO" || editing.vigencia?.status !== "ABIERTA" ||
     (editing.payments?.length || 0) > 0 || Number(editing.generatedInterest) !== 0 ||
@@ -196,6 +208,9 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
     }
   }
 
+  const formFields = endpoint === "/ahorros" && editing
+    ? fields.filter((field) => ["date", "observation"].includes(field.name))
+    : fields;
   const columns = items.length
     ? (endpoint === "/prestamos"
       ? ["borrowerName", "memberId", "type", "date", "principal", "balance", "generatedInterest", "pendingInterest", "rate", "status"].filter((key) => key in items[0])
@@ -237,6 +252,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
                       <TableCell>
                         {endpoint === "/prestamos" && <Button size="small" onClick={() => openEditLoan(item)}>Modificar</Button>}
                         {endpoint === "/vigencias" && <Button size="small" onClick={() => openEditVigencia(item)}>Modificar</Button>}
+                        {endpoint === "/ahorros" && <Button size="small" onClick={() => openEditSaving(item)}>Modificar</Button>}
                         <Button size="small" color="error" onClick={() => remove(item)}>Eliminar</Button>
                       </TableCell>
                     )}
@@ -258,7 +274,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
             {endpoint === "/ahorros" && latestSaving?.status === "loading" && <Alert severity="info">Consultando el último ahorro del socio...</Alert>}
             {endpoint === "/ahorros" && latestSaving?.status === "found" && (
               <Alert severity="info">
-                Último ahorro ingresado para este socio en la vigencia seleccionada: <strong>{new Date(latestSaving.date).toLocaleDateString("es-CO")}</strong>.
+                Último ahorro ingresado para este socio en la vigencia seleccionada: <strong>{formatDateValue(latestSaving.date, { dateOnly: true })}</strong>.
               </Alert>
             )}
             {endpoint === "/ahorros" && latestSaving?.status === "empty" && (
@@ -270,7 +286,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
             {endpoint === "/vigencias" && (
               <Alert severity="info">Configure la frecuencia de recaudo y el rango de fechas de esta vigencia. El calendario es informativo; los pagos no se generan automáticamente.</Alert>
             )}
-            {fields.filter((field) => !field.showFor || form.type === field.showFor).map((field) => (
+            {formFields.filter((field) => !field.showFor || form.type === field.showFor).map((field) => (
               <TextField
                 key={field.name}
                 select={Boolean(field.optionsFrom || field.choices)}

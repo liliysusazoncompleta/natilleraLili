@@ -25,7 +25,7 @@ export const helpGuides = [
   {
     id: "ahorros", title: "¿Cómo consulto mis ahorros?", keywords: "ahorro aportes consignaciones saldo dinero",
     category: "Consultas", module: "ahorros", path: "/ahorros", screen: "Ahorros", example: ["Ahorros", "Buscar · Vigencia", "Fecha · Monto · Observación"],
-    steps: ["Abra Ahorros desde el menú.", "Use los filtros disponibles para encontrar los registros.", "Revise los valores y observaciones que tenga autorización para consultar."]
+    steps: ["Abra Ahorros desde el menú.", "Use los filtros disponibles para encontrar los registros.", "Revise los valores y observaciones que tenga autorización para consultar.", "El administrador puede modificar la fecha y la observación de un ahorro."]
   },
   {
     id: "deudas", title: "¿Dónde consulto mis deudas y saldos pendientes?", keywords: "deuda cartera pendiente actividad venta producto rifa prestamo cuota saldo abono",
