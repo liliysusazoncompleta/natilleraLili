@@ -6,13 +6,14 @@ import {
 } from "@mui/material";
 import { api } from "../api";
 import { useAuthStore } from "../store";
+import { formatDateValue, todayDateInputValue } from "../localization";
 import FilterBar from "../components/FilterBar";
 import ActivitySales from "../components/ActivitySales";
 
 const currency = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 });
 const displayName = (member) => [member?.firstName, member?.lastName].filter(Boolean).join(" ") || "—";
 const emptyActivity = () => ({
-  name: "", description: "", date: new Date().toISOString().slice(0, 10),
+  name: "", description: "", date: todayDateInputValue(),
   income: "0", costs: "0", participantCost: "0", vigenciaId: ""
 });
 
@@ -256,7 +257,7 @@ export default function Activities() {
                   <TableRow key={activity.id}>
                     <TableCell>{activity.name}</TableCell>
                     <TableCell>{activity.description || "—"}</TableCell>
-                    <TableCell>{new Date(activity.date).toLocaleDateString("es-CO")}</TableCell>
+                    <TableCell>{formatDateValue(activity.date, { dateOnly: true })}</TableCell>
                     <TableCell>{activity.income !== undefined ? currency.format(Number(activity.income)) : "—"}</TableCell>
                     <TableCell>{activity.costs !== undefined ? currency.format(Number(activity.costs)) : "—"}</TableCell>
                     <TableCell>{activity.participantCost !== undefined ? currency.format(Number(activity.participantCost)) : "—"}</TableCell>
@@ -410,7 +411,7 @@ export default function Activities() {
                 <TableBody>
                   {currentTarget.payments.map((payment) => (
                     <TableRow key={payment.id}>
-                      <TableCell>{new Date(payment.paidAt).toLocaleDateString("es-CO")}</TableCell>
+                      <TableCell>{formatDateValue(payment.paidAt, { timeZone: "America/Bogota" })}</TableCell>
                       <TableCell>{currency.format(Number(payment.amount))}</TableCell>
                       <TableCell>{payment.observations || "—"}</TableCell>
                       <TableCell>{displayName(payment.recordedBy)}</TableCell>

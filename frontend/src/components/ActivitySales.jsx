@@ -4,6 +4,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography
 } from "@mui/material";
 import { api } from "../api";
+import { formatDateValue } from "../localization";
 
 const money = (value) => new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 }).format(Number(value));
 const name = (member) => [member?.firstName, member?.lastName].filter(Boolean).join(" ");
@@ -184,7 +185,7 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
           <Box component="form" onSubmit={savePayment} sx={{ display: "grid", gap: 2 }}>
             <Typography variant="subtitle1">Abonos: {paymentTarget.product} — {name(paymentTarget.member)} (saldo {money(paymentTarget.balance)})</Typography>
             {paymentTarget.payments.length ? paymentTarget.payments.map((entry) => (
-              <Typography key={entry.id} variant="body2">{new Date(entry.paidAt).toLocaleDateString("es-CO")} · {money(entry.amount)} · {entry.observations || "Sin observaciones"} · {name(entry.recordedBy)}</Typography>
+              <Typography key={entry.id} variant="body2">{formatDateValue(entry.paidAt, { timeZone: "America/Bogota" })} · {money(entry.amount)} · {entry.observations || "Sin observaciones"} · {name(entry.recordedBy)}</Typography>
             )) : <Typography variant="body2">Sin abonos.</Typography>}
             {isAdmin && paymentTarget.balance > 0 && <>
               <TextField required type="number" label="Valor del abono" inputProps={{ min: 0.01, max: paymentTarget.balance, step: "0.01" }} value={payment.amount} onChange={(event) => setPayment({ ...payment, amount: event.target.value })} />

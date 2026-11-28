@@ -7,9 +7,10 @@ import {
 import { api } from "../api";
 import { useAuthStore } from "../store";
 import FilterBar from "../components/FilterBar";
+import { formatDateValue, todayDateInputValue } from "../localization";
 
 const money = (value) => new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 }).format(Number(value || 0));
-const dateLabel = (value) => value ? new Intl.DateTimeFormat("es-CO", { dateStyle: "medium" }).format(new Date(value)) : "—";
+const dateLabel = (value) => formatDateValue(value, { dateOnly: true });
 
 export default function Payments() {
   const user = useAuthStore((state) => state.user);
@@ -20,7 +21,7 @@ export default function Payments() {
   const [error, setError] = useState("");
   const [dialog, setDialog] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [form, setForm] = useState({ loanId: "", amount: "", date: new Date().toISOString().slice(0, 10), observations: "" });
+  const [form, setForm] = useState({ loanId: "", amount: "", date: todayDateInputValue(), observations: "" });
   const [saving, setSaving] = useState(false);
   const [filters, setFilters] = useState({ search: "", status: "", date: "" });
 
@@ -53,7 +54,7 @@ export default function Payments() {
 
   function openCreate() {
     setEditing(null);
-    setForm({ loanId: "", amount: "", date: new Date().toISOString().slice(0, 10), observations: "" });
+    setForm({ loanId: "", amount: "", date: todayDateInputValue(), observations: "" });
     setDialog(true);
   }
 

@@ -133,7 +133,37 @@ const dateFields = new Set([
   "startDate"
 ]);
 
-const dateOnlyFields = new Set(["startDate", "lastPaymentDate"]);
+const dateOnlyFields = new Set([
+  "date", "birthDate", "joinedAt", "dueDate", "interestAnchorAt", "lastInterestAt",
+  "startDate", "lastPaymentDate"
+]);
+
+export function formatDateValue(value, { dateOnly = false, timeZone } = {}) {
+  if (value === null || value === undefined || value === "") return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("es-CO", {
+    dateStyle: "medium",
+    ...((dateOnly || timeZone) ? { timeZone: timeZone || "UTC" } : {})
+  }).format(date);
+}
+
+export function dateInputValue(value) {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10);
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 10);
+}
+
+export function todayDateInputValue() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Bogota",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
 
 export function labelForField(field) {
   if (isInternalIdentifierField(field)) return "";
@@ -156,13 +186,7 @@ export function displayValue(field, value, item = {}) {
   if (relatedValues[field]) return String(relatedValues[field]);
 
   if (dateFields.has(field)) {
-    const date = new Date(value);
-    if (!Number.isNaN(date.getTime())) {
-      return new Intl.DateTimeFormat("es-CO", {
-        dateStyle: "medium",
-        ...(dateOnlyFields.has(field) ? { timeZone: "UTC" } : {})
-      }).format(date);
-    }
+    return formatDateValue(value, { dateOnly: dateOnlyFields.has(field) });
   }
 
   if (currencyFields.has(field) && Number.isFinite(Number(value))) {
