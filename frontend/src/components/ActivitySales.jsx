@@ -4,7 +4,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography
 } from "@mui/material";
 import { api } from "../api";
-import { formatDateValue } from "../localization";
+import { dateInputValue, formatDateValue } from "../localization";
 
 const money = (value) => new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 }).format(Number(value));
 const name = (member) => [member?.firstName, member?.lastName].filter(Boolean).join(" ");
@@ -22,10 +22,13 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
   const [editingProduct, setEditingProduct] = useState(null);
   const [paymentTarget, setPaymentTarget] = useState(null);
   const [payment, setPayment] = useState({ amount: "", observations: "" });
+  const [editingPayment, setEditingPayment] = useState(null);
+  const [paymentEditForm, setPaymentEditForm] = useState({ amount: "", paidAt: "", observations: "" });
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const selectedProduct = products.find((product) => product.id === form.productId);
   const editingSale = sales.find((sale) => sale.id === editing);
+  const activePaymentTarget = sales.find((sale) => sale.id === paymentTarget?.id) || paymentTarget;
   const price = editingSale ? Number(editingSale.unitPrice) : Number(selectedProduct?.unitPrice || 0);
   const quantity = Number(form.quantity);
   const acquired = Number.isSafeInteger(quantity) && quantity > 0 ? quantity * price : 0;
@@ -123,12 +126,31 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
     setError("");
     setSaving(true);
     try {
-      await api.post(`/actividades/${activity.id}/ventas/${paymentTarget.id}/abonos`, { amount: Number(payment.amount), observations: payment.observations });
-      setPaymentTarget(null);
+      if (editingPayment) {
+        await api.patch(`/actividades/${activity.id}/ventas/${paymentTarget.id}/abonos/${editingPayment.id}`, {
+          amount: Number(paymentEditForm.amount),
+          paidAt: paymentEditForm.paidAt,
+          observations: paymentEditForm.observations
+        });
+        setEditingPayment(null);
+      } else {
+        await api.post(`/actividades/${activity.id}/ventas/${paymentTarget.id}/abonos`, { amount: Number(payment.amount), observations: payment.observations });
+        setPaymentTarget(null);
+      }
       await loadSales();
+      await onChanged();
     } catch (err) {
-      setError(err.response?.data?.error || "No fue posible registrar el abono");
+      setError(err.response?.data?.error || (editingPayment ? "No fue posible modificar el abono" : "No fue posible registrar el abono"));
     } finally { setSaving(false); }
+  }
+
+  function editPayment(entry) {
+    setEditingPayment(entry);
+    setPaymentEditForm({
+      amount: String(entry.amount),
+      paidAt: dateInputValue(entry.paidAt, "America/Bogota"),
+      observations: entry.observations || ""
+    });
   }
 
   function editSale(sale) {
@@ -179,7 +201,7 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
                 <TableCell>{money(sale.unitCost)}</TableCell><TableCell>{money(sale.unitPrice)}</TableCell><TableCell>{money(sale.totalCost)}</TableCell>
                 <TableCell>{money(sale.amountDue)}</TableCell><TableCell>{money(sale.amountPaid)}</TableCell><TableCell>{money(sale.balance)}</TableCell>
                 <TableCell>
-                  <Button size="small" onClick={() => { setPaymentTarget(sale); setPayment({ amount: "", observations: "" }); }}>Abonos ({sale.payments.length})</Button>
+                  <Button size="small" onClick={() => { setPaymentTarget(sale); setPayment({ amount: "", observations: "" }); setEditingPayment(null); }}>Abonos ({sale.payments.length})</Button>
                   {isAdmin && activity.vigencia?.status === "ABIERTA" && <Button size="small" onClick={() => editSale(sale)}>Editar</Button>}
                   {isAdmin && activity.vigencia?.status === "ABIERTA" && <Button size="small" color="error" onClick={() => removeSale(sale)}>Eliminar</Button>}
                 </TableCell>
@@ -190,12 +212,35 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
         </Box>
         {paymentTarget && (
           <Box component="form" onSubmit={savePayment} sx={{ display: "grid", gap: 2 }}>
-            <Typography variant="subtitle1">Abonos: {paymentTarget.product} — {name(paymentTarget.member)} (saldo {money(paymentTarget.balance)})</Typography>
-            {paymentTarget.payments.length ? paymentTarget.payments.map((entry) => (
-              <Typography key={entry.id} variant="body2">{formatDateValue(entry.paidAt, { timeZone: "America/Bogota" })} · {money(entry.amount)} · {entry.observations || "Sin observaciones"} · {name(entry.recordedBy)}</Typography>
-            )) : <Typography variant="body2">Sin abonos.</Typography>}
-            {isAdmin && paymentTarget.balance > 0 && <>
-              <TextField required type="number" label="Valor del abono" inputProps={{ min: 0.01, max: paymentTarget.balance, step: "0.01" }} value={payment.amount} onChange={(event) => setPayment({ ...payment, amount: event.target.value })} />
+            <Typography variant="subtitle1">{editingPayment ? "Modificar abono" : "Abonos"}: {activePaymentTarget.product} — {name(activePaymentTarget.member)} (saldo {money(activePaymentTarget.balance)})</Typography>
+            {activePaymentTarget.payments.length ? (
+              <Table size="small">
+                <TableHead><TableRow><TableCell>Fecha</TableCell><TableCell>Valor</TableCell><TableCell>Observaciones</TableCell><TableCell>Registró</TableCell>{isAdmin && activity.vigencia?.status === "ABIERTA" && <TableCell>Acciones</TableCell>}</TableRow></TableHead>
+                <TableBody>{activePaymentTarget.payments.map((entry) => (
+                  <TableRow key={entry.id}>
+                    <TableCell>{formatDateValue(entry.paidAt, { timeZone: "America/Bogota" })}</TableCell>
+                    <TableCell>{money(entry.amount)}</TableCell>
+                    <TableCell>{entry.observations || "Sin observaciones"}</TableCell>
+                    <TableCell>{name(entry.recordedBy)}</TableCell>
+                    {isAdmin && activity.vigencia?.status === "ABIERTA" && <TableCell><Button size="small" onClick={() => editPayment(entry)}>Editar</Button></TableCell>}
+                  </TableRow>
+                ))}</TableBody>
+              </Table>
+            ) : <Typography variant="body2">Sin abonos.</Typography>}
+            {editingPayment && (
+              <>
+                <Typography variant="subtitle2">Modificar abono</Typography>
+                <TextField required type="number" label="Valor del abono" inputProps={{ min: 0.01, max: Number(activePaymentTarget.balance) + Number(editingPayment.amount), step: "0.01" }} value={paymentEditForm.amount} onChange={(event) => setPaymentEditForm({ ...paymentEditForm, amount: event.target.value })} />
+                <TextField required type="date" label="Fecha del abono" InputLabelProps={{ shrink: true }} value={paymentEditForm.paidAt} onChange={(event) => setPaymentEditForm({ ...paymentEditForm, paidAt: event.target.value })} />
+                <TextField label="Observaciones" value={paymentEditForm.observations} onChange={(event) => setPaymentEditForm({ ...paymentEditForm, observations: event.target.value })} />
+                <Box sx={{ display: "flex", gap: 1 }}>
+                  <Button type="submit" variant="contained" disabled={saving}>Guardar cambios</Button>
+                  <Button onClick={() => setEditingPayment(null)} disabled={saving}>Cancelar</Button>
+                </Box>
+              </>
+            )}
+            {isAdmin && activity.vigencia?.status === "ABIERTA" && !editingPayment && activePaymentTarget.balance > 0 && <>
+              <TextField required type="number" label="Valor del abono" inputProps={{ min: 0.01, max: activePaymentTarget.balance, step: "0.01" }} value={payment.amount} onChange={(event) => setPayment({ ...payment, amount: event.target.value })} />
               <TextField label="Observaciones" value={payment.observations} onChange={(event) => setPayment({ ...payment, observations: event.target.value })} />
               <Button type="submit" variant="contained" disabled={saving}>Registrar abono</Button>
             </>}
