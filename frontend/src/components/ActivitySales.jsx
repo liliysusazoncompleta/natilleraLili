@@ -102,7 +102,10 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
   }
 
   async function removeSale(sale) {
-    if (!window.confirm(`¿Eliminar la venta de "${sale.product}"?`)) return;
+    const paymentWarning = sale.payments.length
+      ? ` También se eliminarán ${sale.payments.length} abono(s) registrados por ${money(sale.amountPaid)}.`
+      : "";
+    if (!window.confirm(`¿Eliminar la venta de "${sale.product}" de ${name(sale.member)}?${paymentWarning} Esta acción no se puede deshacer.`)) return;
     setError("");
     setSaving(true);
     try {
@@ -178,7 +181,7 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
                 <TableCell>
                   <Button size="small" onClick={() => { setPaymentTarget(sale); setPayment({ amount: "", observations: "" }); }}>Abonos ({sale.payments.length})</Button>
                   {isAdmin && activity.vigencia?.status === "ABIERTA" && <Button size="small" onClick={() => editSale(sale)}>Editar</Button>}
-                  {isAdmin && activity.vigencia?.status === "ABIERTA" && !sale.payments.length && <Button size="small" color="error" onClick={() => removeSale(sale)}>Eliminar</Button>}
+                  {isAdmin && activity.vigencia?.status === "ABIERTA" && <Button size="small" color="error" onClick={() => removeSale(sale)}>Eliminar</Button>}
                 </TableCell>
               </TableRow>)}
               {!sales.length && <TableRow><TableCell colSpan={10}>No hay ventas registradas.</TableCell></TableRow>}

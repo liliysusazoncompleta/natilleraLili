@@ -1873,16 +1873,35 @@ app.delete("/api/actividades/:id/ventas/:saleId", requirePermission("actividades
     await prisma.$transaction(async (tx) => {
       const sale = await tx.activitySale.findFirst({
         where: { id: req.params.saleId, activityId: req.params.id, activity: { deletedAt: null } },
-        include: { activity: { include: { vigencia: true } }, payments: { select: { id: true } } }
+        include: {
+          activity: { include: { vigencia: true } },
+          payments: { select: { id: true, amount: true, paidAt: true, observations: true } },
+          member: { select: { firstName: true, lastName: true } }
+        }
       });
       if (!sale) { const error = new Error("Venta no encontrada"); error.status = 404; throw error; }
-      if (sale.activity.vigencia.status !== "ABIERTA" || sale.payments.length) {
-        const error = new Error("No se puede eliminar una venta con abonos o de una vigencia cerrada"); error.status = 409; throw error;
+      if (sale.activity.vigencia.status !== "ABIERTA") {
+        const error = new Error("No se puede eliminar una venta de una vigencia cerrada"); error.status = 409; throw error;
+      }
+      for (const payment of sale.payments) {
+        await audit(req, "DELETE", "activity_sale_payment", payment.id, {
+          saleId: sale.id, amount: String(payment.amount), paidAt: payment.paidAt.toISOString(),
+          observations: payment.observations, reason: "Eliminación de la venta asociada"
+        }, tx);
+      }
+      if (sale.payments.length) {
+        await tx.activitySalePayment.deleteMany({ where: { saleId: sale.id } });
       }
       await tx.activitySale.delete({ where: { id: sale.id } });
+      await audit(req, "DELETE", "activity_sale", sale.id, {
+        activityId: req.params.id, memberId: sale.memberId,
+        memberName: `${sale.member.firstName} ${sale.member.lastName}`.trim(),
+        product: sale.product, quantity: sale.quantity,
+        paymentsDeleted: sale.payments.length,
+        amountPaidDeleted: String(sale.payments.reduce((total, payment) => total + Number(payment.amount), 0))
+      }, tx);
       await recalculateActivityGains(tx, sale.activity);
     }, { isolationLevel: "Serializable" });
-    await audit(req, "DELETE", "activity_sale", req.params.saleId, { activityId: req.params.id });
     res.json({ id: req.params.saleId });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
