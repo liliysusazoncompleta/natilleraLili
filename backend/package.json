@@ -24,6 +24,8 @@
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
     "node-cron": "^4.2.1",
+    "docx": "^9.5.1",
+    "pdfkit": "^0.17.2",
     "swagger-ui-express": "^5.0.1",
     "zod": "^4.1.12"
   },

@@ -26,16 +26,18 @@ export function rulesStatus({ publishedAt, startDate, year }, now = new Date()) 
   return utcDate(now) < utcDate(startDate) ? "PUBLICADA" : "VIGENTE";
 }
 
-export function canPublishRules({ hasPdf, activeContactCount }) {
-  return Boolean(hasPdf) && Number.isInteger(activeContactCount) && activeContactCount > 0;
+export function canPublishRules({ hasContent, activeContactCount }) {
+  return Boolean(hasContent) && Number.isInteger(activeContactCount) && activeContactCount > 0;
 }
 
-export function validateRulesMetadata({ title, description }) {
+export function validateRulesMetadata({ title, description, content }) {
   const cleanTitle = typeof title === "string" ? title.trim() : "";
   const cleanDescription = typeof description === "string" ? description.trim() : "";
+  const cleanContent = typeof content === "string" ? content.trim() : "";
   if (!cleanTitle || cleanTitle.length > 160) throw new RangeError("El título es obligatorio y no puede superar 160 caracteres");
   if (cleanDescription.length > 10000) throw new RangeError("La descripción no puede superar 10.000 caracteres");
-  return { title: cleanTitle, description: cleanDescription };
+  if (!cleanContent || cleanContent.length > 100000) throw new RangeError("El contenido de las reglas es obligatorio y no puede superar 100.000 caracteres");
+  return { title: cleanTitle, description: cleanDescription, content: cleanContent };
 }
 
 export function validateConsultationContact(input) {
@@ -58,21 +60,4 @@ export function validateConsultationContact(input) {
   if (observations.length > 2000) throw new RangeError("Las observaciones no pueden superar 2.000 caracteres");
   contact.observations = observations || null;
   return contact;
-}
-
-export function validatePdfBuffer(buffer) {
-  if (!Buffer.isBuffer(buffer) || buffer.length < 8) throw new RangeError("Adjunte un documento PDF válido");
-  if (buffer.length > 15 * 1024 * 1024) throw new RangeError("El PDF no puede superar 15 MB");
-  if (buffer.subarray(0, 5).toString("ascii") !== "%PDF-") throw new RangeError("El archivo no tiene una firma PDF válida");
-  if (!buffer.includes(Buffer.from("%%EOF"))) throw new RangeError("El documento PDF está incompleto");
-  return buffer;
-}
-
-export function normalizePdfFileName(value) {
-  const name = typeof value === "string" ? value.trim() : "";
-  const safeName = name.replace(/[^\w .()-]/g, "_").slice(0, 180);
-  if (!safeName || !safeName.toLocaleLowerCase("en-US").endsWith(".pdf")) {
-    throw new RangeError("El nombre del documento debe terminar en .pdf");
-  }
-  return safeName;
 }
