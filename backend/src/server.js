@@ -2605,11 +2605,28 @@ app.get("/api/liquidaciones", requirePermission("liquidaciones", "consultar"), a
         { document: { contains: req.query.search, mode: "insensitive" } }
       ]
     };
-    const [items, total] = await Promise.all([
+    const [items, total, aggregate] = await Promise.all([
       prisma.liquidation.findMany({ where, skip: p.skip, take: p.take, include: { member: { select: { id: true, firstName: true, lastName: true } }, vigencia: { select: { id: true, year: true, status: true } } }, orderBy: { createdAt: "desc" } }),
-      prisma.liquidation.count({ where })
+      prisma.liquidation.count({ where }),
+      prisma.liquidation.aggregate({
+        where,
+        _sum: {
+          savings: true, activityGain: true, loanGain: true, raffleGain: true,
+          adminCommission: true, raffleFeesDiscounted: true, debtsDiscounted: true, finalAmount: true
+        }
+      })
     ]);
-    res.json({ items: await applyFieldPermissions(req.user.role, "liquidaciones", items), total, page: p.page, pageSize: p.pageSize });
+    const totals = await applyObjectFieldPermissions(req.user.role, "liquidaciones", {
+      savings: aggregate._sum.savings || 0,
+      activityGain: aggregate._sum.activityGain || 0,
+      loanGain: aggregate._sum.loanGain || 0,
+      raffleGain: aggregate._sum.raffleGain || 0,
+      adminCommission: aggregate._sum.adminCommission || 0,
+      raffleFeesDiscounted: aggregate._sum.raffleFeesDiscounted || 0,
+      debtsDiscounted: aggregate._sum.debtsDiscounted || 0,
+      finalAmount: aggregate._sum.finalAmount || 0
+    });
+    res.json({ items: await applyFieldPermissions(req.user.role, "liquidaciones", items), totals, total, page: p.page, pageSize: p.pageSize });
   } catch (error) { next(error); }
 });
 
