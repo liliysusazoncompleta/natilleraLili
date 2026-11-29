@@ -57,6 +57,13 @@ export function calculateParticipantBalance(amountDue, payments) {
   };
 }
 
+export function participantBalanceWithoutPayment(amountDue, payments, paymentId) {
+  return calculateParticipantBalance(
+    amountDue,
+    payments.filter((payment) => payment.id !== paymentId).map((payment) => payment.amount)
+  );
+}
+
 export function calculateSaleTotals({ quantity, unitCost, unitPrice }) {
   if (!Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 2147483647) {
     throw new RangeError("La cantidad debe ser un entero positivo válido");

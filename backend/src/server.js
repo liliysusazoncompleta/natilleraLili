@@ -19,7 +19,7 @@ import { addMonthsClamped, allocatePayment, calculateMonthlyInterest, roundMoney
 import { createLoan, updateLoan } from "./loan-creation.js";
 import { summarizeLoanPayments } from "./debt-summary.js";
 import { loadSettlement, saveSettlement } from "./liquidation.js";
-import { calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
 import {
@@ -285,6 +285,24 @@ function parseActivityAmount(value, label) {
     throw error;
   }
   return roundMoney(amount);
+}
+
+function parseActivityPaymentDate(value, label) {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    try {
+      return new Date(parseCalendarDate(value, label).getTime() + (5 * 60 * 60 * 1000));
+    } catch (error) {
+      if (error instanceof RangeError) error.status = 400;
+      throw error;
+    }
+  }
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) {
+    const error = new Error(`${label} no es válida`);
+    error.status = 400;
+    throw error;
+  }
+  return date;
 }
 
 app.get("/api/health", (_req, res) => res.json({ status: "ok", service: "La Natillera de Lili" }));
@@ -1934,6 +1952,58 @@ app.post("/api/actividades/:id/ventas/:saleId/abonos", requirePermission("activi
   }
 });
 
+app.patch("/api/actividades/:id/ventas/:saleId/abonos/:paymentId", requirePermission("actividades", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    const amount = parseActivityAmount(req.body.amount, "El abono");
+    if (amount <= 0) return res.status(400).json({ error: "El abono debe ser mayor que cero" });
+    const paidAt = req.body.paidAt ? parseActivityPaymentDate(req.body.paidAt, "La fecha del abono") : null;
+    if (paidAt && paidAt > new Date()) {
+      return res.status(400).json({ error: "La fecha del abono no es válida" });
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      const sale = await tx.activitySale.findFirst({
+        where: { id: req.params.saleId, activityId: req.params.id, activity: { deletedAt: null } },
+        include: {
+          activity: { include: { vigencia: true } },
+          payments: true
+        }
+      });
+      if (!sale) { const error = new Error("Venta no encontrada"); error.status = 404; throw error; }
+      if (sale.activity.vigencia.status !== "ABIERTA") {
+        const error = new Error("No se pueden modificar abonos después del cierre de la vigencia"); error.status = 409; throw error;
+      }
+      const payment = sale.payments.find((entry) => entry.id === req.params.paymentId);
+      if (!payment) { const error = new Error("Abono no encontrado"); error.status = 404; throw error; }
+      const balance = participantBalanceWithoutPayment(calculateSaleTotals(sale).price, sale.payments, payment.id);
+      if (amount > balance.balance) {
+        const error = new Error(`El abono supera el saldo disponible de ${balance.balance}`); error.status = 400; throw error;
+      }
+      const updated = await tx.activitySalePayment.update({
+        where: { id: payment.id },
+        data: {
+          amount,
+          ...(paidAt ? { paidAt } : {}),
+          ...(req.body.observations !== undefined ? { observations: req.body.observations || null } : {})
+        }
+      });
+      return { payment: updated, previous: payment };
+    }, { isolationLevel: "Serializable" });
+    await audit(req, "UPDATE", "activity_sale_payment", result.payment.id, {
+      saleId: req.params.saleId, amount: String(result.payment.amount),
+      paidAt: result.payment.paidAt.toISOString(), observations: result.payment.observations,
+      previous: {
+        amount: String(result.previous.amount),
+        paidAt: result.previous.paidAt.toISOString(),
+        observations: result.previous.observations
+      }
+    });
+    res.json(result.payment);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
 app.post("/api/actividades", requirePermission("actividades", "crear"), requireAdmin, async (req, res, next) => {
   try {
     const vigenciaId = await resolveVigenciaId(req.body.vigenciaId);
@@ -2189,6 +2259,63 @@ app.post("/api/actividades/:id/participantes/:memberId/abonos", requirePermissio
       paidAt
     });
     res.status(201).json(result);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
+app.patch("/api/actividades/:id/participantes/:memberId/abonos/:paymentId", requirePermission("actividades", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    const amount = parseActivityAmount(req.body.amount, "El abono");
+    if (amount <= 0) return res.status(400).json({ error: "El abono debe ser mayor que cero" });
+    const paidAt = req.body.paidAt ? parseActivityPaymentDate(req.body.paidAt, "La fecha del abono") : null;
+    if (paidAt && paidAt > new Date()) {
+      return res.status(400).json({ error: "La fecha del abono no es válida" });
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      const activity = await tx.activity.findFirst({
+        where: { id: req.params.id, deletedAt: null },
+        include: {
+          vigencia: { select: { status: true } },
+          participants: {
+            where: { memberId: req.params.memberId },
+            include: { payments: true }
+          }
+        }
+      });
+      if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
+      if (activity.vigencia.status !== "ABIERTA") {
+        const error = new Error("No se pueden modificar abonos después del cierre de la vigencia"); error.status = 409; throw error;
+      }
+      const participant = activity.participants[0];
+      if (!participant) { const error = new Error("El socio no está registrado como participante de esta actividad"); error.status = 404; throw error; }
+      const payment = participant.payments.find((entry) => entry.id === req.params.paymentId);
+      if (!payment) { const error = new Error("Abono no encontrado"); error.status = 404; throw error; }
+      const balance = participantBalanceWithoutPayment(activity.participantCost, participant.payments, payment.id);
+      if (amount > balance.balance) {
+        const error = new Error(`El abono supera el saldo disponible de ${balance.balance}`); error.status = 400; throw error;
+      }
+      const updated = await tx.activityParticipantPayment.update({
+        where: { id: payment.id },
+        data: {
+          amount,
+          ...(paidAt ? { paidAt } : {}),
+          ...(req.body.observations !== undefined ? { observations: req.body.observations || null } : {})
+        }
+      });
+      return { payment: updated, previous: payment };
+    }, { isolationLevel: "Serializable" });
+    await audit(req, "UPDATE", "activity_participant_payment", result.payment.id, {
+      activityId: req.params.id, memberId: req.params.memberId,
+      amount: String(result.payment.amount), paidAt: result.payment.paidAt.toISOString(),
+      observations: result.payment.observations,
+      previous: {
+        amount: String(result.previous.amount), paidAt: result.previous.paidAt.toISOString(),
+        observations: result.previous.observations
+      }
+    });
+    res.json(result.payment);
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);

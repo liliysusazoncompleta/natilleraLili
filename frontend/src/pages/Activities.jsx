@@ -6,7 +6,7 @@ import {
 } from "@mui/material";
 import { api } from "../api";
 import { useAuthStore } from "../store";
-import { formatDateValue, todayDateInputValue } from "../localization";
+import { dateInputValue, formatDateValue, todayDateInputValue } from "../localization";
 import FilterBar from "../components/FilterBar";
 import ActivitySales from "../components/ActivitySales";
 
@@ -29,6 +29,7 @@ export default function Activities() {
   const [participantIds, setParticipantIds] = useState([]);
   const [paymentTarget, setPaymentTarget] = useState(null);
   const [paymentForm, setPaymentForm] = useState({ amount: "", observations: "" });
+  const [editingParticipantPayment, setEditingParticipantPayment] = useState(null);
   const [activityDialogOpen, setActivityDialogOpen] = useState(false);
   const [participantsDialogOpen, setParticipantsDialogOpen] = useState(false);
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
@@ -45,6 +46,7 @@ export default function Activities() {
   );
   const currentTarget = selectedParticipants.find((item) => item.memberId === paymentTarget?.memberId) || paymentTarget;
   const canRegisterPayment = isAdmin && Number(currentTarget?.balance) > 0;
+  const canEditParticipantPayments = isAdmin && selectedActivity?.vigencia?.status === "ABIERTA";
   const vigenciaOptions = useMemo(() => vigencias.map((item) => ({
     value: item.id,
     label: String(item.year)
@@ -180,7 +182,19 @@ export default function Activities() {
 
   function openPayment(participant) {
     setPaymentTarget(participant);
+    setEditingParticipantPayment(null);
     setPaymentForm({ amount: "", observations: "" });
+    setPaymentDialogOpen(true);
+  }
+
+  function editParticipantPayment(participant, payment) {
+    setPaymentTarget(participant);
+    setEditingParticipantPayment(payment);
+    setPaymentForm({
+      amount: String(payment.amount),
+      paidAt: dateInputValue(payment.paidAt, "America/Bogota"),
+      observations: payment.observations || ""
+    });
     setPaymentDialogOpen(true);
   }
 
@@ -191,15 +205,25 @@ export default function Activities() {
     setError("");
     setNotice("");
     try {
-      await api.post(
-        `/actividades/${selectedActivity.id}/participantes/${paymentTarget.memberId}/abonos`,
-        { amount: Number(paymentForm.amount), observations: paymentForm.observations }
-      );
-      setPaymentDialogOpen(false);
-      setNotice(`Abono registrado para ${displayName(paymentTarget.member)}.`);
+      if (editingParticipantPayment) {
+        await api.patch(
+          `/actividades/${selectedActivity.id}/participantes/${paymentTarget.memberId}/abonos/${editingParticipantPayment.id}`,
+          { amount: Number(paymentForm.amount), paidAt: paymentForm.paidAt, observations: paymentForm.observations }
+        );
+        setEditingParticipantPayment(null);
+        setPaymentForm({ amount: "", observations: "" });
+        setNotice(`Se modificó el abono de ${displayName(paymentTarget.member)}.`);
+      } else {
+        await api.post(
+          `/actividades/${selectedActivity.id}/participantes/${paymentTarget.memberId}/abonos`,
+          { amount: Number(paymentForm.amount), observations: paymentForm.observations }
+        );
+        setPaymentDialogOpen(false);
+        setNotice(`Abono registrado para ${displayName(paymentTarget.member)}.`);
+      }
       await load();
     } catch (err) {
-      setError(err.response?.data?.error || "No fue posible registrar el abono");
+      setError(err.response?.data?.error || (editingParticipantPayment ? "No fue posible modificar el abono" : "No fue posible registrar el abono"));
     } finally {
       setSaving(false);
     }
@@ -377,13 +401,13 @@ export default function Activities() {
       <Dialog open={paymentDialogOpen} onClose={() => !saving && setPaymentDialogOpen(false)} fullWidth maxWidth="sm">
         <Box component="form" onSubmit={savePayment}>
           <DialogTitle>
-            {canRegisterPayment ? "Registrar abono de" : "Abonos de"} {displayName(currentTarget?.member)}
+            {editingParticipantPayment ? "Modificar abono de" : canRegisterPayment ? "Registrar abono de" : "Abonos de"} {displayName(currentTarget?.member)}
           </DialogTitle>
           <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
             <Alert severity="info">
               Valor a pagar: {currency.format(Number(currentTarget?.amountDue || 0))} · Abonado: {currency.format(Number(currentTarget?.amountPaid || 0))} · Saldo pendiente: {currency.format(Number(currentTarget?.balance || 0))}.
             </Alert>
-            {canRegisterPayment && (
+            {canRegisterPayment && !editingParticipantPayment && (
               <>
                 <TextField
                   required type="number" label="Valor del abono"
@@ -406,6 +430,7 @@ export default function Activities() {
                     <TableCell>Valor</TableCell>
                     <TableCell>Observaciones</TableCell>
                     <TableCell>Registró</TableCell>
+                    {canEditParticipantPayments && <TableCell>Acciones</TableCell>}
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -415,6 +440,9 @@ export default function Activities() {
                       <TableCell>{currency.format(Number(payment.amount))}</TableCell>
                       <TableCell>{payment.observations || "—"}</TableCell>
                       <TableCell>{displayName(payment.recordedBy)}</TableCell>
+                      {canEditParticipantPayments && (
+                        <TableCell><Button size="small" onClick={() => editParticipantPayment(currentTarget, payment)}>Editar</Button></TableCell>
+                      )}
                     </TableRow>
                   ))}
                 </TableBody>
@@ -422,11 +450,30 @@ export default function Activities() {
             ) : (
               <Typography variant="body2" color="text.secondary">Aún no hay abonos registrados.</Typography>
             )}
+            {editingParticipantPayment && canEditParticipantPayments && (
+              <>
+                <TextField
+                  required type="number" label="Valor del abono"
+                  inputProps={{ min: 0.01, max: Number(currentTarget?.balance || 0) + Number(editingParticipantPayment.amount), step: "0.01" }}
+                  value={paymentForm.amount}
+                  onChange={(event) => setPaymentForm((current) => ({ ...current, amount: event.target.value }))}
+                />
+                <TextField
+                  required type="date" label="Fecha del abono" InputLabelProps={{ shrink: true }}
+                  value={paymentForm.paidAt}
+                  onChange={(event) => setPaymentForm((current) => ({ ...current, paidAt: event.target.value }))}
+                />
+                <TextField
+                  label="Observaciones" value={paymentForm.observations}
+                  onChange={(event) => setPaymentForm((current) => ({ ...current, observations: event.target.value }))}
+                />
+              </>
+            )}
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setPaymentDialogOpen(false)} disabled={saving}>{canRegisterPayment ? "Cancelar" : "Cerrar"}</Button>
-            {canRegisterPayment && (
-              <Button type="submit" variant="contained" disabled={saving}>{saving ? "Guardando..." : "Registrar abono"}</Button>
+            <Button onClick={() => { setPaymentDialogOpen(false); setEditingParticipantPayment(null); }} disabled={saving}>{canRegisterPayment || editingParticipantPayment ? "Cancelar" : "Cerrar"}</Button>
+            {(canRegisterPayment && !editingParticipantPayment || editingParticipantPayment && canEditParticipantPayments) && (
+              <Button type="submit" variant="contained" disabled={saving}>{saving ? "Guardando..." : editingParticipantPayment ? "Guardar cambios" : "Registrar abono"}</Button>
             )}
           </DialogActions>
         </Box>

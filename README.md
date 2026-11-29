@@ -189,7 +189,7 @@ Referencias: [variables entre servicios](https://docs.railway.com/variables#refe
 
 El script histórico `database/migracion_ventas_actividades.sql` no debe ejecutarse sin la revisión y el plan anteriores. Registre los ingresos y costos generales sin incluir las ventas detalladas, pues estas se suman automáticamente; sus saldos se consultan en Deudas y no se descuentan en la liquidación.
 
-Las ventas y sus abonos solo se pueden registrar o modificar mientras la vigencia esté abierta. En la tabla de ventas, el administrador puede editar la cantidad o eliminar una venta; si elimina una venta con abonos, estos también se eliminan y quedan registrados en la auditoría. Los registros de vigencias cerradas se conservan sin cambios. Un socio puede comprar productos aunque no figure entre los participantes de la actividad.
+Las ventas y sus abonos solo se pueden registrar o modificar mientras la vigencia esté abierta. En la tabla de ventas, el administrador puede editar la cantidad, cambiar el valor, la fecha y las observaciones de cada abono, o eliminar una venta; si elimina una venta con abonos, estos también se eliminan y quedan registrados en la auditoría. Los registros de vigencias cerradas se conservan sin cambios. Un socio puede comprar productos aunque no figure entre los participantes de la actividad.
 
 En **Actividades > Ventas > Administrar productos**, registre previamente el nombre, costo y precio unitario de cada producto de la actividad. Para vender, seleccione comprador y producto, ingrese cantidad y abono; el valor adquirido se calcula automáticamente. Al modificar un producto, los precios nuevos se aplican solo a ventas futuras. Las ventas anteriores conservan sus datos y pueden editarse en cantidad, siempre que el valor no quede por debajo de lo abonado. Al eliminar una venta, la confirmación advierte si también se eliminarán abonos asociados.
 
@@ -298,7 +298,7 @@ El usuario con rol `SOCIO` mantiene acceso de consulta a su información propia 
 
 ## Actividades y participantes
 
-El administrador registra la actividad, su fecha, ingresos y costos generales, además del valor que debe aportar cada participante. Desde **Registrar participantes** selecciona los socios activos de la vigencia; la pantalla carga todas las páginas de socios disponibles. Cada socio puede tener varios abonos, y la aplicación muestra el total pagado, el saldo pendiente y el estado **PENDIENTE**, **ABONADO** o **PAGADO**. Los abonos no pueden superar el valor individual definido.
+El administrador registra la actividad, su fecha, ingresos y costos generales, además del valor que debe aportar cada participante. Desde **Registrar participantes** selecciona los socios activos de la vigencia; la pantalla carga todas las páginas de socios disponibles. Cada socio puede tener varios abonos, y la aplicación muestra el total pagado, el saldo pendiente y el estado **PENDIENTE**, **ABONADO** o **PAGADO**. Mientras la vigencia esté abierta, el administrador también puede editar la fecha, el valor y las observaciones de cada abono desde su historial. Los abonos no pueden superar el valor individual definido.
 
 Las ganancias netas positivas de una actividad se asignan únicamente a sus participantes, ponderadas por sus ahorros de la vigencia; si ninguno tiene ahorros, se reparten equitativamente. Tener saldo pendiente por el costo de participación no excluye al socio de las ganancias. El administrador puede editar la actividad y el valor por participante mientras la vigencia esté abierta; no puede reducir dicho valor por debajo de lo ya abonado ni retirar participantes con abonos registrados.
 
@@ -352,6 +352,8 @@ Para evitar reescribir la historia financiera, un pago solo se puede editar o an
 | `PATCH` | `/api/actividades/:id` | Modifica la actividad y recalcula sus ganancias. |
 | `PUT` | `/api/actividades/:id/participantes` | Actualiza los participantes de una actividad. |
 | `POST` | `/api/actividades/:id/participantes/:memberId/abonos` | Registra un abono parcial o total del participante. |
+| `PATCH` | `/api/actividades/:id/participantes/:memberId/abonos/:paymentId` | Modifica fecha, valor u observaciones de un abono mientras la vigencia esté abierta. |
+| `PATCH` | `/api/actividades/:id/ventas/:saleId/abonos/:paymentId` | Modifica fecha, valor u observaciones de un abono de venta mientras la vigencia esté abierta. |
 | `GET` | `/api/rifas-mensuales` | Consulta calendario y cuotas; los socios reciben solo su propia información. |
 | `POST` | `/api/rifas-mensuales/configuracion` | Configura el valor por socio y las fechas opcionales de los sorteos de la vigencia. |
 | `POST` | `/api/rifas-mensuales/:id/pagos/:memberId` | Registra el pago individual antes del sorteo. |
