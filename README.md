@@ -443,8 +443,19 @@ pnpm --filter @natillera/backend prisma:seed
 | Rifas | CRUD completo | Solo número propio y resultados propios |
 | Deudas | Consulta calculada | Solo lectura propia |
 | Liquidaciones | Ejecutar y consultar | Solo lectura propia |
+| Reglas | Administrar, publicar y gestionar contactos | Consultar versiones publicadas y contactos |
 | Reportes | Todos | Solo personales |
 | Usuarios y vigencias | CRUD completo | Sin acceso |
+
+### Reglas anuales
+
+El menú **Reglas** está disponible para todos los usuarios autenticados. Los administradores pueden crear un reglamento por vigencia, cargar documentos PDF, publicar versiones y administrar contactos de consulta asociados a cuentas activas con rol `ADMINISTRADOR`. Los socios pueden consultar el reglamento publicado, sus versiones, el historial público y los contactos.
+
+Los cambios al título, descripción y PDFs se permiten durante los primeros 30 días calendario desde el inicio de la vigencia. La acción **Publicar** permanece disponible aunque termine ese plazo, siempre que haya un PDF y un contacto administrador activo; después, el reglamento queda definitivo y solo permite consulta, descarga y gestión de contactos. El administrador puede eliminar una regla con confirmación; esto elimina permanentemente sus versiones PDF, contactos e historial. El estado se actualiza al consultar y mediante una tarea diaria.
+
+Los PDF se guardan fuera del directorio público, en `RULES_STORAGE_DIR` (por defecto `backend/storage/rules` al ejecutar desde el backend). En despliegues con almacenamiento efímero configure esta variable para apuntar a un volumen persistente y privado; mantenga acceso de lectura/escritura restringido al proceso del backend y respalde esos archivos junto con la base de datos. Para instalar el esquema nuevo en una base local vacía se incluye la migración `backend/prisma/migrations/20261129010000_reglas_vigencia/migration.sql`. En una base existente, siga primero las instrucciones de revisión de migraciones de producción.
+
+En **Ayuda**, los datos de la propietaria aparecen al seleccionar la pregunta de contacto y se configuran con las variables `APP_OWNER_NAME`, `APP_OWNER_PHONE`, `APP_OWNER_LOCATION`, `APP_OWNER_STATUS` y `APP_OWNER_TEL`.
 
 ## Administración de usuarios, roles y permisos
 

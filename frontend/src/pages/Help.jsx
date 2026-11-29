@@ -88,38 +88,6 @@ export default function Help() {
         Escriba una pregunta o elija una guía para aprender a usar la aplicación.
         Esta ayuda busca en guías preparadas; no utiliza inteligencia artificial ni envía su pregunta a servicios externos.
       </Typography>
-      <Card component="section" variant="outlined" aria-labelledby="owner-contact-title" sx={{ mb: 3, borderColor: "primary.light" }}>
-        <CardContent>
-          <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
-            <InfoOutlinedIcon color="primary" />
-            <Typography id="owner-contact-title" variant="h6" component="h2">Contacto del Propietario de la Aplicación</Typography>
-          </Stack>
-          {contactError && <Alert severity="error">{contactError}</Alert>}
-          {ownerContact && (
-            <Stack spacing={1}>
-              <Typography variant="subtitle1" fontWeight={700}>{ownerContact.ownerName}</Typography>
-              <Stack direction="row" spacing={1} alignItems="center">
-                <CallIcon color="primary" fontSize="small" />
-                <Typography>{ownerContact.phone}</Typography>
-                <Button
-                  component="a"
-                  href={ownerContact.telUrl}
-                  startIcon={<CallIcon />}
-                  size="small"
-                  sx={{ display: { xs: "inline-flex", sm: "none" } }}
-                >Llamar</Button>
-              </Stack>
-              <Stack direction="row" spacing={1} alignItems="center">
-                <LocationOnIcon color="primary" fontSize="small" />
-                <Typography>{ownerContact.location}</Typography>
-              </Stack>
-              <Typography variant="body2" color="text.secondary">
-                ® {ownerContact.softwareStatus}. Todos los derechos reservados.
-              </Typography>
-            </Stack>
-          )}
-        </CardContent>
-      </Card>
       {permissionsError && user?.role !== "ADMINISTRADOR" && (
         <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={retryPermissions}>Reintentar</Button>}>
           {permissionsError} Mientras tanto solo se muestran guías generales.
@@ -176,17 +144,50 @@ export default function Help() {
               <CardContent>
                 <Chip size="small" label={selected.category} sx={{ mb: 1 }} />
                 <Typography id="help-answer-title" variant="h5" component="h2" sx={{ mb: 2 }}>{selected.title}</Typography>
-                <Typography variant="subtitle1" fontWeight={700}>Paso a paso</Typography>
-                <Box component="ol" sx={{ pl: 3, mb: 2 }}>
-                  {selected.steps.map((step) => <Box component="li" key={step} sx={{ mb: 1 }}><Typography>{step}</Typography></Box>)}
-                </Box>
-                {selected.note && <Alert severity="info" sx={{ mb: 2 }}>{selected.note}</Alert>}
-                <Divider sx={{ my: 2 }} />
-                <ExampleScreen guide={selected} />
-                {selected.path && (
-                  <Button component={RouterLink} to={selected.path} variant="contained" endIcon={<ArrowForwardIcon />} sx={{ mt: 2 }}>
-                    Ir a {selected.screen}
-                  </Button>
+                {selected.id === "contacto-propietario" ? (
+                  <Card variant="outlined" aria-labelledby="owner-contact-title" sx={{ borderColor: "primary.light" }}>
+                    <CardContent>
+                      <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
+                        <InfoOutlinedIcon color="primary" />
+                        <Typography id="owner-contact-title" variant="h6" component="h3">Contacto del Propietario</Typography>
+                      </Stack>
+                      {contactError && <Alert severity="error">{contactError}</Alert>}
+                      {!ownerContact && !contactError && <CircularProgress size={22} aria-label="Cargando contacto" />}
+                      {ownerContact && (
+                        <Stack spacing={1}>
+                          <Typography variant="subtitle1" fontWeight={700}>{ownerContact.ownerName}</Typography>
+                          <Stack direction="row" spacing={1} alignItems="center">
+                            <CallIcon color="primary" fontSize="small" />
+                            <Typography>{ownerContact.phone}</Typography>
+                            <Button component="a" href={ownerContact.telUrl} startIcon={<CallIcon />} size="small"
+                              sx={{ display: { xs: "inline-flex", sm: "none" } }}>Llamar</Button>
+                          </Stack>
+                          <Stack direction="row" spacing={1} alignItems="center">
+                            <LocationOnIcon color="primary" fontSize="small" />
+                            <Typography>{ownerContact.location}</Typography>
+                          </Stack>
+                          <Typography variant="body2" color="text.secondary">
+                            ® {ownerContact.softwareStatus}. Todos los derechos reservados.
+                          </Typography>
+                        </Stack>
+                      )}
+                    </CardContent>
+                  </Card>
+                ) : (
+                  <>
+                    <Typography variant="subtitle1" fontWeight={700}>Paso a paso</Typography>
+                    <Box component="ol" sx={{ pl: 3, mb: 2 }}>
+                      {selected.steps.map((step) => <Box component="li" key={step} sx={{ mb: 1 }}><Typography>{step}</Typography></Box>)}
+                    </Box>
+                    {selected.note && <Alert severity="info" sx={{ mb: 2 }}>{selected.note}</Alert>}
+                    <Divider sx={{ my: 2 }} />
+                    <ExampleScreen guide={selected} />
+                    {selected.path && (
+                      <Button component={RouterLink} to={selected.path} variant="contained" endIcon={<ArrowForwardIcon />} sx={{ mt: 2 }}>
+                        Ir a {selected.screen}
+                      </Button>
+                    )}
+                  </>
                 )}
               </CardContent>
             </Card>

@@ -6,6 +6,11 @@ export const helpGuides = [
     note: "Si necesita acceso a un módulo, solicítelo al administrador."
   },
   {
+    id: "contacto-propietario", title: "¿Cómo contacto a la propietaria de la aplicación?", keywords: "contacto propietaria propietario telefono llamar ubicacion programa registrado",
+    category: "Información", screen: "Ayuda", example: ["Contacto del Propietario", "Teléfono", "Ubicación"],
+    steps: ["Seleccione esta pregunta para consultar los datos de contacto."]
+  },
+  {
     id: "clave", title: "¿Cómo cambio mi contraseña?", keywords: "clave contrasena temporal cambiar perfil password iniciar sesion",
     category: "Cuenta", path: "/perfil", screen: "Mi perfil", example: ["Mi perfil", "Cambiar contraseña", "Contraseña actual · Nueva contraseña · Confirmar"],
     steps: ["Abra Mi perfil y pulse Cambiar contraseña.", "Escriba su contraseña actual y la nueva contraseña dos veces; debe tener al menos 8 caracteres.", "Guarde e inicie sesión nuevamente con la nueva contraseña."],
