@@ -81,8 +81,8 @@ test("bloquea intereses sin ahorros y comisiones sin administrador activo", () =
 test("calcula las comisiones por concepto con los porcentajes de la vigencia y deja nota detallada", () => {
   const data = base();
   data.activities = [{
-    income: "100.00", costs: "0.00", participantCost: "0.00", sales: [],
-    participants: [{ memberId: "b", gain: "100.00", payments: [] }]
+    income: "1890000.00", costs: "0.00", participantCost: "0.00", sales: [],
+    participants: [{ memberId: "b", gain: "1890000.00", payments: [] }]
   }];
   data.payments = [{ interest: "50.00" }];
   data.loans = [{ id: "loan", memberId: "b", vigenciaId: "v", generatedInterest: "100.00", balance: "0.00", pendingInterest: "0.00" }];
@@ -90,11 +90,13 @@ test("calcula las comisiones por concepto con los porcentajes de la vigencia y d
     ...data,
     rates: { activityCommissionPercent: 10, loanCommissionPercent: 20, raffleCommissionPercent: 5 }
   });
-  assert.equal(result.commissionDetails.activity.calculated, "10.00");
+  assert.equal(result.commissionDetails.activity.calculated, "189000.00");
   assert.equal(result.commissionDetails.loan.calculated, "10.00");
   assert.equal(result.commissionDetails.loan.base, "50.00");
-  assert.equal(result.commissionTotal, "20.00");
+  assert.equal(result.commissionTotal, "189010.00");
   assert.match(result.commissionNote, /Actividades: 10%/);
+  assert.match(result.commissionNote, /189\.000,00/);
+  assert.match(result.commissionNote, /1\.890\.000,00/);
   assert.match(result.commissionNote, /Préstamos: 20%/);
   assert.match(result.commissionNote, /Rifas: porcentaje aplicado/);
 });

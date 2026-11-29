@@ -18,6 +18,10 @@ function sum(values) {
 }
 
 const money = (value) => (value / 100).toFixed(2);
+function formatNoteAmount(value) {
+  const [whole, fraction = "00"] = String(value).split(".");
+  return `${new Intl.NumberFormat("es-CO").format(BigInt(whole))},${fraction.padEnd(2, "0").slice(0, 2)}`;
+}
 
 function commissionFor(amount, percent) {
   const rate = Math.round(Number(percent) * 100);
@@ -27,12 +31,12 @@ function commissionFor(amount, percent) {
 
 function commissionNote(details) {
   const raffleRates = details.raffle.rates.length
-    ? details.raffle.rates.map(({ percent, base, commission }) => `${percent}% sobre ${base} (${commission})`).join(", ")
+    ? details.raffle.rates.map(({ percent, base, commission }) => `${percent}% sobre ${formatNoteAmount(base)} (${formatNoteAmount(commission)})`).join(", ")
     : `${details.raffle.percent}% (sin sorteos mensuales cerrados)`;
   return [
-    `Actividades: ${details.activity.percent}% sobre ingresos brutos de actividades y ventas (${details.activity.base}); calculada ${details.activity.calculated}, aplicada ${details.activity.applied}.`,
-    `Préstamos: ${details.loan.percent}% sobre intereses generados y disponibles al cierre (${details.loan.base}); calculada ${details.loan.calculated}, aplicada ${details.loan.applied}.`,
-    `Rifas: porcentaje aplicado en cada sorteo cerrado (${raffleRates}); comisiones registradas ${details.raffle.applied}.`
+    `Actividades: ${details.activity.percent}% sobre ingresos brutos de actividades y ventas (${formatNoteAmount(details.activity.base)}); calculada ${formatNoteAmount(details.activity.calculated)}, aplicada ${formatNoteAmount(details.activity.applied)}.`,
+    `Préstamos: ${details.loan.percent}% sobre intereses generados y disponibles al cierre (${formatNoteAmount(details.loan.base)}); calculada ${formatNoteAmount(details.loan.calculated)}, aplicada ${formatNoteAmount(details.loan.applied)}.`,
+    `Rifas: porcentaje aplicado en cada sorteo cerrado (${raffleRates}); comisiones registradas ${formatNoteAmount(details.raffle.applied)}.`
   ].join(" ");
 }
 
