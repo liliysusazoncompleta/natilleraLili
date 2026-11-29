@@ -21,6 +21,9 @@ test("cambio de contraseña verifica clave actual y exige una distinta", async (
 test("cuenta socio sin perfil no puede consultar otros recursos", () => {
   assert.equal(canAccessWithoutMember("SOCIO", null, "/perfil"), true);
   assert.equal(canAccessWithoutMember("SOCIO", null, "/auth/permisos"), true);
+  assert.equal(canAccessWithoutMember("SOCIO", null, "/reglas"), true);
+  assert.equal(canAccessWithoutMember("SOCIO", null, "/reglas/2026/contactos"), true);
+  assert.equal(canAccessWithoutMember("SOCIO", null, "/app-contact"), true);
   for (const path of ["/dashboard", "/socios", "/ahorros", "/prestamos", "/deudas", "/rifas", "/liquidaciones", "/reportes"]) {
     assert.equal(canAccessWithoutMember("SOCIO", null, path), false, path);
   }

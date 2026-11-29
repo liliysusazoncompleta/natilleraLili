@@ -89,6 +89,10 @@ model User {
   monthlyRaffleDistributions RaffleProgramDistribution[] @relation("MonthlyRaffleDistributionUser")
   recordedActivityPayments  ActivityParticipantPayment[] @relation("ActivityPaymentRecorder")
   recordedSalePayments      ActivitySalePayment[]        @relation("ActivitySalePaymentRecorder")
+  createdRulePeriods        RulePeriod[]                @relation("RulePeriodCreator")
+  uploadedRuleVersions      RuleVersion[]               @relation("RuleVersionUploader")
+  ruleConsultationContacts  RuleConsultationContact[]
+  ruleChangeEntries         RuleChangeLog[]
   createdAt                  DateTime                    @default(now()) @map("creado_en") @db.Timestamptz(3)
   updatedAt                  DateTime                    @default(now()) @updatedAt @map("actualizado_en") @db.Timestamptz(3)
   deletedAt                  DateTime?                   @map("eliminado_en") @db.Timestamptz(3)
@@ -169,6 +173,7 @@ model Vigencia {
   raffleProgram          RaffleProgram?
   debts                  Debt[]
   liquidations           Liquidation[]
+  rules                  RulePeriod?
   createdAt              DateTime       @default(now()) @map("creado_en") @db.Timestamptz(3)
   updatedAt              DateTime       @default(now()) @updatedAt @map("actualizado_en") @db.Timestamptz(3)
   deletedAt              DateTime?      @map("eliminado_en") @db.Timestamptz(3)
@@ -531,6 +536,84 @@ model Liquidation {
 
   @@unique([vigenciaId, memberId])
   @@map("liquidacion")
+}
+
+model RulePeriod {
+  id              String                    @id @default(cuid())
+  vigenciaId      String                    @unique @map("vigencia_id")
+  vigencia        Vigencia                  @relation(fields: [vigenciaId], references: [id], onDelete: Restrict)
+  title           String                    @map("titulo") @db.VarChar(160)
+  description     String                    @map("descripcion")
+  status          String                    @default("BORRADOR") @map("estado")
+  publishedAt     DateTime?                 @map("publicada_en") @db.Timestamptz(3)
+  createdById     String                    @map("creada_por")
+  createdBy       User                      @relation("RulePeriodCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  versions        RuleVersion[]
+  contacts        RuleConsultationContact[]
+  changes         RuleChangeLog[]
+  createdAt       DateTime                  @default(now()) @map("creado_en") @db.Timestamptz(3)
+  updatedAt       DateTime                  @updatedAt @map("actualizado_en") @db.Timestamptz(3)
+
+  @@index([status, publishedAt])
+  @@map("reglamento_vigencia")
+}
+
+model RuleVersion {
+  id             String     @id @default(cuid())
+  rulePeriodId   String     @map("reglamento_id")
+  rulePeriod     RulePeriod @relation(fields: [rulePeriodId], references: [id], onDelete: Cascade)
+  version        Int        @map("version")
+  title          String     @map("titulo")
+  description    String     @map("descripcion")
+  fileName       String     @map("nombre_archivo")
+  filePath       String     @map("ruta_archivo")
+  fileSize       Int        @map("tamano_archivo")
+  checksum       String     @map("huella_sha256")
+  uploadedById   String     @map("cargado_por")
+  uploadedBy     User       @relation("RuleVersionUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  publishedAt    DateTime?  @map("publicada_en") @db.Timestamptz(3)
+  createdAt      DateTime   @default(now()) @map("creado_en") @db.Timestamptz(3)
+
+  @@unique([rulePeriodId, version])
+  @@index([rulePeriodId, createdAt])
+  @@map("version_reglamento")
+}
+
+model RuleConsultationContact {
+  id             String     @id @default(cuid())
+  rulePeriodId   String     @map("reglamento_id")
+  rulePeriod     RulePeriod @relation(fields: [rulePeriodId], references: [id], onDelete: Cascade)
+  userId         String     @map("usuario_id")
+  user           User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  contactType    String     @map("tipo_contacto")
+  jobTitle       String     @map("cargo") @db.VarChar(120)
+  phone          String     @map("telefono") @db.VarChar(40)
+  city           String     @map("ciudad") @db.VarChar(100)
+  department     String     @map("departamento") @db.VarChar(100)
+  hours          String     @map("horario") @db.VarChar(160)
+  observations   String?    @map("observaciones") @db.VarChar(2000)
+  active         Boolean    @default(true) @map("activo")
+  createdAt      DateTime   @default(now()) @map("creado_en") @db.Timestamptz(3)
+  updatedAt      DateTime   @updatedAt @map("actualizado_en") @db.Timestamptz(3)
+
+  @@unique([rulePeriodId, userId])
+  @@index([rulePeriodId, active])
+  @@map("contacto_consulta_reglamento")
+}
+
+model RuleChangeLog {
+  id            String     @id @default(cuid())
+  rulePeriodId  String     @map("reglamento_id")
+  rulePeriod    RulePeriod @relation(fields: [rulePeriodId], references: [id], onDelete: Cascade)
+  actorUserId   String?    @map("usuario_id")
+  actor         User?      @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  action        String     @map("accion")
+  summary       String     @map("resumen")
+  metadata      Json?      @map("datos")
+  createdAt     DateTime   @default(now()) @map("creado_en") @db.Timestamptz(3)
+
+  @@index([rulePeriodId, createdAt])
+  @@map("historial_reglamento")
 }
 
 model AuditLog {

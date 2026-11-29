@@ -14,6 +14,7 @@ const Debts = lazy(() => import("./pages/Debts"));
 const Raffles = lazy(() => import("./pages/Raffles"));
 const Activities = lazy(() => import("./pages/Activities"));
 const Help = lazy(() => import("./pages/Help"));
+const Rules = lazy(() => import("./pages/Rules"));
 const Liquidations = lazy(() => import("./pages/Liquidations"));
 
 function Protected({ children }) {
@@ -37,6 +38,7 @@ export default function App() {
           <Route path="socios" element={<Members />} />
           <Route path="perfil" element={<Members endpoint="/perfil" profileOnly />} />
           <Route path="ayuda" element={<Help />} />
+          <Route path="reglas" element={<Rules />} />
           <Route path="usuarios" element={<AdminOnly><Users /></AdminOnly>} />
           <Route path="configuracion/permisos" element={<AdminOnly><Permissions /></AdminOnly>} />
           <Route path="ahorros" element={<SimpleModule title="Ahorros" endpoint="/ahorros" fields={[
