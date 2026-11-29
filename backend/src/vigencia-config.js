@@ -19,7 +19,21 @@ function parseDateOnly(value, label) {
   return date;
 }
 
-export function validateVigenciaConfiguration({ year, collectionFrequencyDays, startDate, lastPaymentDate }) {
+function parseCommissionPercent(value, label) {
+  if (value === null || (typeof value === "string" && value.trim() === "")) {
+    throw new RangeError(`${label} es obligatorio`);
+  }
+  const percent = Number(value);
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100 || Math.round(percent * 100) !== percent * 100) {
+    throw new RangeError(`${label} debe estar entre 0 y 100, con máximo dos decimales`);
+  }
+  return percent;
+}
+
+export function validateVigenciaConfiguration({
+  year, collectionFrequencyDays, startDate, lastPaymentDate,
+  activityCommissionPercent = 3, loanCommissionPercent = 3, raffleCommissionPercent = 3
+}) {
   const numericYear = Number(year);
   const frequencyDays = Number(collectionFrequencyDays);
   if (!Number.isInteger(numericYear) || numericYear < 2000 || numericYear > 2100) {
@@ -41,6 +55,9 @@ export function validateVigenciaConfiguration({ year, collectionFrequencyDays, s
   return {
     collectionFrequencyDays: frequencyDays,
     startDate: start,
-    lastPaymentDate: lastPayment
+    lastPaymentDate: lastPayment,
+    activityCommissionPercent: parseCommissionPercent(activityCommissionPercent, "La comisión de actividades"),
+    loanCommissionPercent: parseCommissionPercent(loanCommissionPercent, "La comisión de préstamos"),
+    raffleCommissionPercent: parseCommissionPercent(raffleCommissionPercent, "La comisión de rifas")
   };
 }

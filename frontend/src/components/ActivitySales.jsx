@@ -9,7 +9,7 @@ import { formatDateValue } from "../localization";
 const money = (value) => new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 }).format(Number(value));
 const name = (member) => [member?.firstName, member?.lastName].filter(Boolean).join(" ");
 const emptyForm = () => ({ productId: "", quantity: "1", initialPayment: "0", memberId: "" });
-const emptyProduct = () => ({ name: "", unitCost: "0", unitPrice: "0" });
+const emptyProduct = () => ({ name: "", unitCost: "", unitPrice: "0" });
 
 export default function ActivitySales({ activity, isAdmin, onClose, onChanged }) {
   const [sales, setSales] = useState([]);
@@ -86,7 +86,11 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
     setSaving(true);
     setError("");
     try {
-      const payload = { ...productForm, unitCost: Number(productForm.unitCost), unitPrice: Number(productForm.unitPrice) };
+      const payload = {
+        ...productForm,
+        unitCost: productForm.unitCost.trim() === "" ? "" : Number(productForm.unitCost),
+        unitPrice: Number(productForm.unitPrice)
+      };
       if (editingProduct) await api.put(`/actividades/${activity.id}/productos/${editingProduct}`, payload);
       else await api.post(`/actividades/${activity.id}/productos`, payload);
       setEditingProduct(null);
@@ -204,7 +208,7 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
           <Typography variant="body2">Los cambios de precio o costo se aplican solo a ventas futuras.</Typography>
           <Box component="form" onSubmit={saveProduct} sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 2 }}>
             <TextField required label="Producto" inputProps={{ maxLength: 200 }} value={productForm.name} onChange={(event) => setProductForm((current) => ({ ...current, name: event.target.value }))} />
-            <TextField required type="number" label="Costo unitario" inputProps={{ min: 0, step: "0.01" }} value={productForm.unitCost} onChange={(event) => setProductForm((current) => ({ ...current, unitCost: event.target.value }))} />
+            <TextField type="number" label="Costo unitario (opcional)" helperText="Si se deja vacío, se registrará como $0." inputProps={{ min: 0, step: "0.01" }} value={productForm.unitCost} onChange={(event) => setProductForm((current) => ({ ...current, unitCost: event.target.value }))} />
             <TextField required type="number" label="Precio unitario de venta" inputProps={{ min: 0, step: "0.01" }} value={productForm.unitPrice} onChange={(event) => setProductForm((current) => ({ ...current, unitPrice: event.target.value }))} />
             <Button type="submit" variant="contained" disabled={saving}>{editingProduct ? "Guardar cambios" : "Registrar producto"}</Button>
             {editingProduct && <Button onClick={() => { setEditingProduct(null); setProductForm(emptyProduct()); }}>Cancelar edición</Button>}

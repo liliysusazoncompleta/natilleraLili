@@ -11,7 +11,7 @@ const base = () => ({
 
 test("reparte sin crear dinero y suma premios, reparto y comisión mensual a sus destinatarios", () => {
   const data = base();
-  data.activities = [{ name: "Actividad", participantCost: "20.00", participants: [{ memberId: "b", gain: "100.00", payments: [{ amount: "5.00" }] }], sales: [{ memberId: "b", quantity: 2, unitPrice: "10.00", payments: [{ amount: "3.00" }] }] }];
+  data.activities = [{ name: "Actividad", income: "100.00", participantCost: "20.00", participants: [{ memberId: "b", gain: "100.00", payments: [{ amount: "5.00" }] }], sales: [{ memberId: "b", quantity: 2, unitPrice: "10.00", payments: [{ amount: "3.00" }] }] }];
   data.payments = [{ interest: "100.00" }];
   data.distributions = [
     { id: "1", type: "ADMINISTRADOR", userId: "admin", amount: "3.00" },
@@ -20,9 +20,9 @@ test("reparte sin crear dinero y suma premios, reparto y comisión mensual a sus
   ];
   const result = calculateSettlement(data);
   assert.deepEqual(result.blockers, []);
-  assert.equal(result.items[0].finalAmount, "197.50");
-  assert.equal(result.items[1].finalAmount, "302.50");
-  assert.equal(result.items[0].adminCommission, "9.00");
+  assert.equal(result.items[0].finalAmount, "198.10");
+  assert.equal(result.items[1].finalAmount, "301.90");
+  assert.equal(result.items[0].adminCommission, "9.60");
   assert.equal(result.items[1].raffleGain, "57.00");
   assert.equal(result.items[1].outstandingActivity, "15.00");
   assert.equal(result.items[1].outstandingSales, "17.00");
@@ -78,6 +78,45 @@ test("bloquea intereses sin ahorros y comisiones sin administrador activo", () =
   assert.equal(result.blockers.length, 2);
 });
 
+test("calcula las comisiones por concepto con los porcentajes de la vigencia y deja nota detallada", () => {
+  const data = base();
+  data.activities = [{
+    income: "1890000.00", costs: "0.00", participantCost: "0.00", sales: [],
+    participants: [{ memberId: "b", gain: "1890000.00", payments: [] }]
+  }];
+  data.payments = [{ interest: "50.00" }];
+  data.loans = [{ id: "loan", memberId: "b", vigenciaId: "v", generatedInterest: "100.00", balance: "0.00", pendingInterest: "0.00" }];
+  const result = calculateSettlement({
+    ...data,
+    rates: { activityCommissionPercent: 10, loanCommissionPercent: 20, raffleCommissionPercent: 5 }
+  });
+  assert.equal(result.commissionDetails.activity.calculated, "189000.00");
+  assert.equal(result.commissionDetails.loan.calculated, "10.00");
+  assert.equal(result.commissionDetails.loan.base, "50.00");
+  assert.equal(result.commissionTotal, "189010.00");
+  assert.match(result.commissionNote, /Actividades: 10%/);
+  assert.match(result.commissionNote, /189\.000,00/);
+  assert.match(result.commissionNote, /1\.890\.000,00/);
+  assert.match(result.commissionNote, /Préstamos: 20%/);
+  assert.match(result.commissionNote, /Rifas: porcentaje aplicado/);
+});
+
+test("bloquea una comisión de actividades que excede las ganancias sin descontarla de ahorros", () => {
+  const data = base();
+  data.activities = [{
+    income: "100.00", costs: "0.00", participantCost: "0.00", sales: [],
+    participants: [{ memberId: "b", gain: "5.00", payments: [] }]
+  }];
+  const result = calculateSettlement({
+    ...data,
+    rates: { activityCommissionPercent: 10, loanCommissionPercent: 0, raffleCommissionPercent: 0 }
+  });
+  assert.equal(result.commissionDetails.activity.calculated, "10.00");
+  assert.equal(result.commissionDetails.activity.applied, "5.00");
+  assert.match(result.blockers.join(" "), /supera la ganancia disponible/);
+  assert.equal(result.items[0].savings, "100.00");
+});
+
 test("la vista previa detecta cambios y advierte sorteos abiertos sin bloquearlos", async () => {
   const data = base();
   const tx = {
@@ -89,8 +128,8 @@ test("la vista previa detecta cambios y advierte sorteos abiertos sin bloquearlo
     loan: { findMany: async () => data.loans },
     raffleMemberPayment: { findMany: async () => data.fees },
     raffleProgramDistribution: { findMany: async () => data.distributions },
+    raffleMonth: { findMany: async () => [], count: async () => 1 },
     raffle: { findMany: async () => [] },
-    raffleMonth: { count: async () => 1 },
     liquidation: { count: async () => 0 }
   };
   const before = await loadSettlement(tx, "v");
@@ -112,8 +151,8 @@ test("reconoce el premio histórico con ganador sin inventar un recaudo o comisi
     loan: { findMany: async () => [] },
     raffleMemberPayment: { findMany: async () => [] },
     raffleProgramDistribution: { findMany: async () => [] },
+    raffleMonth: { findMany: async () => [], count: async () => 0 },
     raffle: { findMany: async () => [{ id: "r", winnerId: "b", prize: "15.00", collectedAmount: "0.00", distributions: [] }] },
-    raffleMonth: { count: async () => 0 },
     liquidation: { count: async () => 0 }
   };
   const result = await loadSettlement(tx, "v");

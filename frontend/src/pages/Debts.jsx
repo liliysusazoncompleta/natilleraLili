@@ -59,7 +59,10 @@ export default function Debts() {
 
   return (
     <Box>
-      <Typography variant="h4" sx={{ mb: 3 }}>Deudas y cartera</Typography>
+      <Typography variant="h4" sx={{ mb: 1 }}>Deudas y cartera</Typography>
+      <Typography color="text.secondary" sx={{ mb: 3 }}>
+        Cartera de préstamos y pendientes por actividades, ventas, rifas y préstamos.
+      </Typography>
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
       <FilterBar
         filters={[
@@ -181,6 +184,12 @@ export default function Debts() {
               ];
             })}
             {!pending.items.length && <TableRow><TableCell colSpan={4} align="center">No hay pendientes por actividades, ventas, rifas ni préstamos.</TableCell></TableRow>}
+            {pending.items.length > 0 && (
+              <TableRow sx={{ bgcolor: "action.hover", "& td": { fontWeight: 700 } }}>
+                <TableCell colSpan={3}>Total de todos los conceptos pendientes</TableCell>
+                <TableCell>{money(pending.totals?.total || 0)}</TableCell>
+              </TableRow>
+            )}
           </TableBody>
         </Table>
       </Card>

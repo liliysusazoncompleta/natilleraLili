@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Box, Button, Card, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, TextField, Typography, Table, TableHead, TableRow, TableCell, TableBody } from "@mui/material";
+import { Alert, Box, Button, Card, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, InputAdornment, MenuItem, TextField, Typography, Table, TableHead, TableRow, TableCell, TableBody } from "@mui/material";
 import { api } from "../api";
 import { useAuthStore } from "../store";
 import { dateInputValue, displayValue, formatDateValue, isInternalIdentifierField, labelForField } from "../localization";
@@ -41,7 +41,10 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
       year: String(item.year),
       collectionFrequencyDays: String(item.collectionFrequencyDays),
       startDate: dateInputValue(item.startDate),
-      lastPaymentDate: dateInputValue(item.lastPaymentDate)
+      lastPaymentDate: dateInputValue(item.lastPaymentDate),
+      activityCommissionPercent: String(item.activityCommissionPercent),
+      loanCommissionPercent: String(item.loanCommissionPercent),
+      raffleCommissionPercent: String(item.raffleCommissionPercent)
     };
     setError("");
     setEditing(item);
@@ -214,7 +217,9 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
   const columns = items.length
     ? (endpoint === "/prestamos"
       ? ["borrowerName", "memberId", "type", "date", "principal", "balance", "generatedInterest", "pendingInterest", "rate", "status"].filter((key) => key in items[0])
-      : Object.keys(items[0]).filter((key) => !isInternalIdentifierField(key) && typeof items[0][key] !== "object").slice(0, 6))
+      : endpoint === "/vigencias"
+        ? ["year", "status", "collectionFrequencyDays", "startDate", "lastPaymentDate", "activityCommissionPercent", "loanCommissionPercent", "raffleCommissionPercent"].filter((key) => key in items[0])
+        : Object.keys(items[0]).filter((key) => !isInternalIdentifierField(key) && typeof items[0][key] !== "object").slice(0, 6))
     : [];
 
   return (
@@ -247,7 +252,12 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
               <TableBody>
                 {items.map((item) => (
                   <TableRow key={item.id}>
-                    {columns.map((key) => <TableCell key={key}>{displayValue(key, item[key], item)}</TableCell>)}
+                    {columns.map((key) => (
+                      <TableCell key={key}>
+                        {displayValue(key, item[key], item)}
+                        {endpoint === "/vigencias" && key.endsWith("CommissionPercent") ? "%" : ""}
+                      </TableCell>
+                    ))}
                     {user?.role === "ADMINISTRADOR" && fields.length > 0 && (
                       <TableCell>
                         {endpoint === "/prestamos" && <Button size="small" onClick={() => openEditLoan(item)}>Modificar</Button>}
@@ -284,7 +294,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
               <Alert severity="error">{latestSaving.message}</Alert>
             )}
             {endpoint === "/vigencias" && (
-              <Alert severity="info">Configure la frecuencia de recaudo y el rango de fechas de esta vigencia. El calendario es informativo; los pagos no se generan automáticamente.</Alert>
+              <Alert severity="info">Configure el recaudo y los porcentajes de comisión por concepto. Las comisiones de rifas aplican a sorteos futuros; los sorteos cerrados conservan su distribución.</Alert>
             )}
             {formFields.filter((field) => !field.showFor || form.type === field.showFor).map((field) => (
               <TextField
@@ -295,6 +305,9 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
                 fullWidth
                 label={endpoint === "/prestamos" && field.name === "memberId" && form.type === "PARTICULAR" ? "Socio avalista" : field.label}
                 type={field.type || "text"}
+                InputProps={field.name.endsWith("CommissionPercent") ? {
+                  endAdornment: <InputAdornment position="end">%</InputAdornment>
+                } : undefined}
                 helperText={editing && field.name === "interestStartDays" && !originalForm.interestStartDays ? "Préstamo anterior: si no cambia este campo, conserva su calendario original." : field.helperText}
                 inputProps={field.readOnly ? { ...field.inputProps, readOnly: true } : field.inputProps}
                 InputLabelProps={field.type === "date" ? { shrink: true } : undefined}

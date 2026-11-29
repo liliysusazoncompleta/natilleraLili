@@ -7,6 +7,10 @@ import {
 import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import SearchIcon from "@mui/icons-material/Search";
 import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
+import CallIcon from "@mui/icons-material/Call";
+import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
+import LocationOnIcon from "@mui/icons-material/LocationOn";
+import { api } from "../api";
 import { useAuthStore } from "../store";
 import { searchGuides, visibleGuides } from "../help.mjs";
 
@@ -43,6 +47,8 @@ export default function Help() {
   const [question, setQuestion] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [selectedId, setSelectedId] = useState("");
+  const [ownerContact, setOwnerContact] = useState(null);
+  const [contactError, setContactError] = useState("");
   const answerRef = useRef(null);
   const guides = visibleGuides(user?.role, permissions);
   const results = submitted ? searchGuides(guides, submitted) : guides;
@@ -51,6 +57,16 @@ export default function Help() {
   useEffect(() => {
     if (selected) answerRef.current?.focus();
   }, [selectedId, selected]);
+
+  useEffect(() => {
+    let active = true;
+    api.get("/app-contact")
+      .then(({ data }) => { if (active) setOwnerContact(data); })
+      .catch((error) => {
+        if (active) setContactError(error.response?.data?.error || "No fue posible cargar el contacto del propietario.");
+      });
+    return () => { active = false; };
+  }, []);
 
   function search(event) {
     event.preventDefault();
@@ -72,6 +88,38 @@ export default function Help() {
         Escriba una pregunta o elija una guía para aprender a usar la aplicación.
         Esta ayuda busca en guías preparadas; no utiliza inteligencia artificial ni envía su pregunta a servicios externos.
       </Typography>
+      <Card component="section" variant="outlined" aria-labelledby="owner-contact-title" sx={{ mb: 3, borderColor: "primary.light" }}>
+        <CardContent>
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
+            <InfoOutlinedIcon color="primary" />
+            <Typography id="owner-contact-title" variant="h6" component="h2">Contacto del Propietario de la Aplicación</Typography>
+          </Stack>
+          {contactError && <Alert severity="error">{contactError}</Alert>}
+          {ownerContact && (
+            <Stack spacing={1}>
+              <Typography variant="subtitle1" fontWeight={700}>{ownerContact.ownerName}</Typography>
+              <Stack direction="row" spacing={1} alignItems="center">
+                <CallIcon color="primary" fontSize="small" />
+                <Typography>{ownerContact.phone}</Typography>
+                <Button
+                  component="a"
+                  href={ownerContact.telUrl}
+                  startIcon={<CallIcon />}
+                  size="small"
+                  sx={{ display: { xs: "inline-flex", sm: "none" } }}
+                >Llamar</Button>
+              </Stack>
+              <Stack direction="row" spacing={1} alignItems="center">
+                <LocationOnIcon color="primary" fontSize="small" />
+                <Typography>{ownerContact.location}</Typography>
+              </Stack>
+              <Typography variant="body2" color="text.secondary">
+                ® {ownerContact.softwareStatus}. Todos los derechos reservados.
+              </Typography>
+            </Stack>
+          )}
+        </CardContent>
+      </Card>
       {permissionsError && user?.role !== "ADMINISTRADOR" && (
         <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={retryPermissions}>Reintentar</Button>}>
           {permissionsError} Mientras tanto solo se muestran guías generales.
