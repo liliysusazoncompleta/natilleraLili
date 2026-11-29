@@ -41,7 +41,10 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
       year: String(item.year),
       collectionFrequencyDays: String(item.collectionFrequencyDays),
       startDate: dateInputValue(item.startDate),
-      lastPaymentDate: dateInputValue(item.lastPaymentDate)
+      lastPaymentDate: dateInputValue(item.lastPaymentDate),
+      activityCommissionPercent: String(item.activityCommissionPercent),
+      loanCommissionPercent: String(item.loanCommissionPercent),
+      raffleCommissionPercent: String(item.raffleCommissionPercent)
     };
     setError("");
     setEditing(item);
@@ -284,7 +287,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
               <Alert severity="error">{latestSaving.message}</Alert>
             )}
             {endpoint === "/vigencias" && (
-              <Alert severity="info">Configure la frecuencia de recaudo y el rango de fechas de esta vigencia. El calendario es informativo; los pagos no se generan automáticamente.</Alert>
+              <Alert severity="info">Configure el recaudo y los porcentajes de comisión por concepto. Las comisiones de rifas aplican a sorteos futuros; los sorteos cerrados conservan su distribución.</Alert>
             )}
             {formFields.filter((field) => !field.showFor || form.type === field.showFor).map((field) => (
               <TextField

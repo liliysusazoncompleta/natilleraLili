@@ -98,9 +98,13 @@ function splitEvenly(totalCents, recipients, type, recipientKey) {
   }).filter((distribution) => Number(distribution.amount) > 0);
 }
 
-export function calculateRaffleDistribution({ collectedAmount, winner, members, administrators }) {
+export function calculateRaffleDistribution({ collectedAmount, winner, members, administrators, commissionPercent = 3 }) {
   const collectedCents = toCents(collectedAmount);
-  const commissionCents = Math.round(collectedCents * 3 / 100);
+  const percent = Number(commissionPercent);
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100 || Math.round(percent * 100) !== percent * 100) {
+    throw new RangeError("La comisión de rifas debe estar entre 0 y 100, con máximo dos decimales");
+  }
+  const commissionCents = Number((BigInt(collectedCents) * BigInt(Math.round(percent * 100)) + 5000n) / 10000n);
   const memberCents = collectedCents - commissionCents;
   const adminDistributions = splitEvenly(commissionCents, administrators, "ADMINISTRADOR", "userId");
 
@@ -127,14 +131,14 @@ export function calculateRaffleDistribution({ collectedAmount, winner, members, 
   };
 }
 
-export function projectRaffleDistribution(entries) {
+export function projectRaffleDistribution(entries, commissionPercent = 3) {
   const eligible = entries.filter((entry) => entry.eligible);
   const collectedAmount = sumRaffleAmounts(eligible.map((entry) => String(entry.amount)));
   const winnerScenario = calculateRaffleDistribution({
-    collectedAmount, winner: { id: "winner" }, members: [], administrators: [{ id: "admin" }]
+    collectedAmount, winner: { id: "winner" }, members: [], administrators: [{ id: "admin" }], commissionPercent
   });
   const noWinnerScenario = calculateRaffleDistribution({
-    collectedAmount, winner: null, members: eligible.map((entry) => ({ id: entry.memberId })), administrators: [{ id: "admin" }]
+    collectedAmount, winner: null, members: eligible.map((entry) => ({ id: entry.memberId })), administrators: [{ id: "admin" }], commissionPercent
   });
   return {
     collectedAmount,

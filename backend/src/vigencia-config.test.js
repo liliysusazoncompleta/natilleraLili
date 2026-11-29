@@ -29,3 +29,29 @@ test("vigencia configuration rejects unsupported frequency, invalid dates, rever
   assert.throws(() => validateVigenciaConfiguration({ ...valid, startDate: "2026-12-31", lastPaymentDate: "2026-01-01" }), /posterior/);
   assert.throws(() => validateVigenciaConfiguration({ ...valid, lastPaymentDate: "2027-01-01" }), /pertenecer al año/);
 });
+
+test("vigencia configuration accepts commission percentages between zero and one hundred", () => {
+  const configuration = validateVigenciaConfiguration({
+    year: 2026,
+    collectionFrequencyDays: 30,
+    startDate: "2026-01-01",
+    lastPaymentDate: "2026-12-31",
+    activityCommissionPercent: "2.75",
+    loanCommissionPercent: "0",
+    raffleCommissionPercent: "100"
+  });
+  assert.equal(configuration.activityCommissionPercent, 2.75);
+  assert.equal(configuration.loanCommissionPercent, 0);
+  assert.equal(configuration.raffleCommissionPercent, 100);
+});
+
+test("vigencia configuration rejects commission percentages outside the range or precision", () => {
+  const valid = {
+    year: 2026, collectionFrequencyDays: 30,
+    startDate: "2026-01-01", lastPaymentDate: "2026-12-31"
+  };
+  assert.throws(() => validateVigenciaConfiguration({ ...valid, activityCommissionPercent: -0.01 }), /entre 0 y 100/);
+  assert.throws(() => validateVigenciaConfiguration({ ...valid, loanCommissionPercent: 100.01 }), /entre 0 y 100/);
+  assert.throws(() => validateVigenciaConfiguration({ ...valid, raffleCommissionPercent: 3.123 }), /máximo dos decimales/);
+  assert.throws(() => validateVigenciaConfiguration({ ...valid, raffleCommissionPercent: "" }), /obligatorio/);
+});

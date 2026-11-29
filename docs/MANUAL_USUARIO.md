@@ -25,8 +25,9 @@
 ## Operación diaria
 
 - Registre aportes desde Ahorros.
-- En **Vigencias**, indique el año, la frecuencia de recaudo (cada 15 o cada 30 días), la fecha de inicio y la fecha límite del último pago. Las fechas deben estar dentro del año elegido; la configuración no crea pagos automáticamente. Puede editar una vigencia para cambiar estos datos.
+- En **Vigencias**, indique el año, la frecuencia de recaudo (cada 15 o cada 30 días), la fecha de inicio, la fecha límite del último pago y los porcentajes de comisión para actividades, préstamos y rifas (de 0 % a 100 %). Las fechas deben estar dentro del año elegido; la configuración no crea pagos automáticamente. Puede editar una vigencia para cambiar estos datos. La comisión de rifas aplica a sorteos futuros; los sorteos cerrados conservan su comisión original.
 - Al crear un ahorro, seleccione la vigencia y el socio para ver la fecha de su último ahorro registrado en esa vigencia.
+- La comisión de actividades se calcula sobre los ingresos brutos de las actividades y sus ventas; la comisión de préstamos, sobre los intereses generados que estén disponibles al cierre (recaudados o recuperados mediante descuentos). La vista previa y la nota guardada en la liquidación detallan porcentajes, bases e importes. Si una comisión de actividades supera la ganancia disponible, se bloquea el cierre y no se descuenta de los ahorros.
 - En **Ahorros**, el administrador puede modificar la fecha y la observación de un registro; el día mostrado corresponde al día seleccionado, sin desfase por zona horaria.
 - En **Préstamos > Nuevo registro**, seleccione el tipo de deudor y una vigencia abierta. Para un socio, seleccione al socio deudor; para un particular, registre su nombre y elija el socio avalista activo de esa vigencia. Ingrese el monto y la tasa mensual acordada, que puede ser distinta del 5 % o 10 %.
 - Indique los días transcurridos desde el desembolso para el primer interés. Por ejemplo, cinco días después del 10 de enero es el 15 de enero; los siguientes intereses se generan mensualmente a partir de esa fecha. Consulte tanto los intereses generados como los pendientes en la lista de préstamos.
