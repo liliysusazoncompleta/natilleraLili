@@ -112,3 +112,8 @@ export function calculateActivityTotals(activity, sales) {
   }
   return { income: fromCents(income), costs: fromCents(costs) };
 }
+
+export function calculateActivityProfit(activity, sales) {
+  const totals = calculateActivityTotals(activity, sales);
+  return fromCents(Math.max(0, toCents(totals.income) - toCents(totals.costs)));
+}
