@@ -15,6 +15,11 @@ function fromCents(cents) {
   return Number((cents / 100).toFixed(2));
 }
 
+export function normalizeOptionalActivityCost(value) {
+  if (value === undefined || value === null || (typeof value === "string" && value.trim() === "")) return 0;
+  return fromCents(toCents(value));
+}
+
 export function calculateActivityGains({ income, costs, participants }) {
   const profitCents = Math.max(0, toCents(income) - toCents(costs));
   if (!participants.length) return [];

@@ -15,7 +15,7 @@ import { addMonthsClamped, allocatePayment, calculateMonthlyInterest, roundMoney
 import { createLoan, updateLoan } from "./loan-creation.js";
 import { summarizeLoanPayments } from "./debt-summary.js";
 import { loadSettlement, saveSettlement } from "./liquidation.js";
-import { calculateActivityGains, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { calculateActivityGains, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
 import {
@@ -244,7 +244,14 @@ function parseActivityProduct(body) {
     error.status = 400;
     throw error;
   }
-  const unitCost = parseActivityAmount(body.unitCost, "Costo unitario");
+  let unitCost;
+  try { unitCost = normalizeOptionalActivityCost(body.unitCost); }
+  catch (cause) {
+    if (!(cause instanceof RangeError)) throw cause;
+    const error = new Error("Costo unitario debe ser un valor no negativo con máximo dos decimales");
+    error.status = 400;
+    throw error;
+  }
   const unitPrice = parseActivityAmount(body.unitPrice, "Precio unitario");
   return { name: body.name.trim(), unitCost, unitPrice };
 }
