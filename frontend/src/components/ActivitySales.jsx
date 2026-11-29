@@ -153,6 +153,20 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
     });
   }
 
+  async function removePayment(entry) {
+    if (!window.confirm(`¿Eliminar este abono de ${money(entry.amount)} registrado el ${formatDateValue(entry.paidAt, { timeZone: "America/Bogota" })}? El saldo pendiente de la venta aumentará.`)) return;
+    setError("");
+    setSaving(true);
+    try {
+      await api.delete(`/actividades/${activity.id}/ventas/${paymentTarget.id}/abonos/${entry.id}`);
+      if (editingPayment?.id === entry.id) setEditingPayment(null);
+      await loadSales();
+      await onChanged();
+    } catch (err) {
+      setError(err.response?.data?.error || "No fue posible eliminar el abono");
+    } finally { setSaving(false); }
+  }
+
   function editSale(sale) {
     setEditing(sale.id);
     setForm({ productId: "", quantity: String(sale.quantity), initialPayment: "0", memberId: sale.memberId });
@@ -222,7 +236,10 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
                     <TableCell>{money(entry.amount)}</TableCell>
                     <TableCell>{entry.observations || "Sin observaciones"}</TableCell>
                     <TableCell>{name(entry.recordedBy)}</TableCell>
-                    {isAdmin && activity.vigencia?.status === "ABIERTA" && <TableCell><Button size="small" onClick={() => editPayment(entry)}>Editar</Button></TableCell>}
+                    {isAdmin && activity.vigencia?.status === "ABIERTA" && <TableCell>
+                      <Button size="small" onClick={() => editPayment(entry)}>Editar</Button>
+                      <Button size="small" color="error" disabled={saving} onClick={() => removePayment(entry)}>Eliminar</Button>
+                    </TableCell>}
                   </TableRow>
                 ))}</TableBody>
               </Table>
