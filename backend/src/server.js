@@ -2004,6 +2004,37 @@ app.patch("/api/actividades/:id/ventas/:saleId/abonos/:paymentId", requirePermis
   }
 });
 
+app.delete("/api/actividades/:id/ventas/:saleId/abonos/:paymentId", requirePermission("actividades", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    await prisma.$transaction(async (tx) => {
+      const sale = await tx.activitySale.findFirst({
+        where: { id: req.params.saleId, activityId: req.params.id, activity: { deletedAt: null } },
+        include: {
+          activity: { include: { vigencia: true } },
+          payments: { where: { id: req.params.paymentId } }
+        }
+      });
+      if (!sale) { const error = new Error("Venta no encontrada"); error.status = 404; throw error; }
+      if (sale.activity.vigencia.status !== "ABIERTA") {
+        const error = new Error("No se pueden eliminar abonos después del cierre de la vigencia"); error.status = 409; throw error;
+      }
+      const payment = sale.payments[0];
+      if (!payment) { const error = new Error("Abono no encontrado"); error.status = 404; throw error; }
+      await tx.activitySalePayment.delete({ where: { id: payment.id } });
+      await audit(req, "DELETE", "activity_sale_payment", payment.id, {
+        activityId: req.params.id, saleId: sale.id,
+        amount: String(payment.amount), paidAt: payment.paidAt.toISOString(),
+        observations: payment.observations, reason: "Eliminación individual de abono"
+      }, tx);
+      await recalculateActivityGains(tx, sale.activity);
+    }, { isolationLevel: "Serializable" });
+    res.json({ id: req.params.paymentId });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
 app.post("/api/actividades", requirePermission("actividades", "crear"), requireAdmin, async (req, res, next) => {
   try {
     const vigenciaId = await resolveVigenciaId(req.body.vigenciaId);
@@ -2316,6 +2347,39 @@ app.patch("/api/actividades/:id/participantes/:memberId/abonos/:paymentId", requ
       }
     });
     res.json(result.payment);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
+app.delete("/api/actividades/:id/participantes/:memberId/abonos/:paymentId", requirePermission("actividades", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    await prisma.$transaction(async (tx) => {
+      const activity = await tx.activity.findFirst({
+        where: { id: req.params.id, deletedAt: null },
+        include: {
+          vigencia: { select: { status: true } },
+          participants: {
+            where: { memberId: req.params.memberId },
+            include: { payments: { where: { id: req.params.paymentId } } }
+          }
+        }
+      });
+      if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
+      if (activity.vigencia.status !== "ABIERTA") {
+        const error = new Error("No se pueden eliminar abonos después del cierre de la vigencia"); error.status = 409; throw error;
+      }
+      const payment = activity.participants[0]?.payments[0];
+      if (!payment) { const error = new Error("Abono no encontrado"); error.status = 404; throw error; }
+      await tx.activityParticipantPayment.delete({ where: { id: payment.id } });
+      await audit(req, "DELETE", "activity_participant_payment", payment.id, {
+        activityId: req.params.id, memberId: req.params.memberId,
+        amount: String(payment.amount), paidAt: payment.paidAt.toISOString(),
+        observations: payment.observations, reason: "Eliminación individual de abono"
+      }, tx);
+    }, { isolationLevel: "Serializable" });
+    res.json({ id: req.params.paymentId });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);

@@ -198,6 +198,21 @@ export default function Activities() {
     setPaymentDialogOpen(true);
   }
 
+  async function removeParticipantPayment(participant, payment) {
+    if (!selectedActivity || !window.confirm(`¿Eliminar este abono de ${currency.format(Number(payment.amount))} de ${displayName(participant.member)}? El saldo pendiente aumentará.`)) return;
+    setError("");
+    setSaving(true);
+    try {
+      await api.delete(`/actividades/${selectedActivity.id}/participantes/${participant.memberId}/abonos/${payment.id}`);
+      if (editingParticipantPayment?.id === payment.id) setEditingParticipantPayment(null);
+      await load();
+    } catch (err) {
+      setError(err.response?.data?.error || "No fue posible eliminar el abono");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function savePayment(event) {
     event.preventDefault();
     if (!selectedActivity || !paymentTarget) return;
@@ -441,7 +456,10 @@ export default function Activities() {
                       <TableCell>{payment.observations || "—"}</TableCell>
                       <TableCell>{displayName(payment.recordedBy)}</TableCell>
                       {canEditParticipantPayments && (
-                        <TableCell><Button size="small" onClick={() => editParticipantPayment(currentTarget, payment)}>Editar</Button></TableCell>
+                        <TableCell>
+                          <Button size="small" onClick={() => editParticipantPayment(currentTarget, payment)}>Editar</Button>
+                          <Button size="small" color="error" disabled={saving} onClick={() => removeParticipantPayment(currentTarget, payment)}>Eliminar</Button>
+                        </TableCell>
                       )}
                     </TableRow>
                   ))}
