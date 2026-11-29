@@ -16,6 +16,8 @@ import { createLoan, updateLoan } from "./loan-creation.js";
 import { summarizeLoanPayments } from "./debt-summary.js";
 import { loadSettlement, saveSettlement } from "./liquidation.js";
 import { calculateActivityGains, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { validateVigenciaConfiguration } from "./vigencia-config.js";
+import { parseCalendarDate } from "./calendar-date.js";
 import {
   calculateRaffleDistribution,
   isRaffleDateInVigencia,
@@ -23,6 +25,7 @@ import {
   normalizeRafflePaymentDate,
   planRaffleSchedule,
   projectRaffleDistribution,
+  resolveRaffleWinner,
   sumRaffleAmounts
 } from "./raffle-finance.js";
 
@@ -423,19 +426,61 @@ app.get("/api/vigencias", requirePermission("vigencias", "consultar"), requireAd
 app.post("/api/vigencias", requirePermission("vigencias", "crear"), requireAdmin, async (req, res, next) => {
   try {
     const year = Number(req.body.year);
-    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
-      return res.status(400).json({ error: "Debe indicar un año de vigencia válido" });
+    let configuration;
+    try {
+      configuration = validateVigenciaConfiguration({
+        year,
+        collectionFrequencyDays: req.body.collectionFrequencyDays,
+        startDate: req.body.startDate,
+        lastPaymentDate: req.body.lastPaymentDate
+      });
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
     }
-    const item = await prisma.vigencia.create({ data: { year, status: "ABIERTA" } });
-    await audit(req, "CREATE", "vigencia", item.id, { year: item.year });
+    const item = await prisma.vigencia.create({ data: { year, status: "ABIERTA", ...configuration } });
+    await audit(req, "CREATE", "vigencia", item.id, {
+      year: item.year,
+      collectionFrequencyDays: item.collectionFrequencyDays,
+      startDate: item.startDate,
+      lastPaymentDate: item.lastPaymentDate
+    });
     res.status(201).json(item);
   } catch (error) { next(error); }
 });
 
 app.patch("/api/vigencias/:id", requirePermission("vigencias", "editar"), requireAdmin, async (req, res, next) => {
   try {
-    const item = await prisma.vigencia.update({ where: { id: req.params.id }, data: { status: req.body.status, closedAt: req.body.status === "CERRADA" ? new Date() : undefined } });
-    await audit(req, "UPDATE", "vigencia", item.id, { status: item.status });
+    const existing = await prisma.vigencia.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    if (!existing) return res.status(404).json({ error: "No se encontró la vigencia" });
+
+    let configuration;
+    try {
+      configuration = validateVigenciaConfiguration({
+        year: req.body.year ?? existing.year,
+        collectionFrequencyDays: req.body.collectionFrequencyDays ?? existing.collectionFrequencyDays,
+        startDate: req.body.startDate ?? existing.startDate,
+        lastPaymentDate: req.body.lastPaymentDate ?? existing.lastPaymentDate
+      });
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
+    const item = await prisma.vigencia.update({
+      where: { id: existing.id },
+      data: {
+        ...configuration,
+        ...(req.body.year !== undefined ? { year: Number(req.body.year) } : {}),
+        ...(req.body.status ? {
+          status: req.body.status,
+          closedAt: req.body.status === "CERRADA" ? new Date() : req.body.status === "ABIERTA" ? null : undefined
+        } : {})
+      }
+    });
+    await audit(req, "UPDATE", "vigencia", item.id, {
+      status: item.status,
+      collectionFrequencyDays: item.collectionFrequencyDays,
+      startDate: item.startDate,
+      lastPaymentDate: item.lastPaymentDate
+    });
     res.json(item);
   } catch (error) { next(error); }
 });
@@ -545,6 +590,12 @@ app.post("/api/ahorros", requirePermission("ahorros", "crear"), requireAdmin, as
     if (!req.body.memberId || !vigenciaId || !Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ error: "Socio, vigencia y monto válido son obligatorios" });
     }
+    let savingDate;
+    try {
+      savingDate = req.body.date ? parseCalendarDate(req.body.date, "la fecha del ahorro") : undefined;
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
     const result = await prisma.$transaction(async (tx) => {
       const period = await tx.vigencia.findFirst({ where: { id: vigenciaId, deletedAt: null, status: "ABIERTA" } });
       if (!period) {
@@ -565,7 +616,7 @@ app.post("/api/ahorros", requirePermission("ahorros", "crear"), requireAdmin, as
           memberId: req.body.memberId,
           vigenciaId,
           amount,
-          date: req.body.date ? new Date(req.body.date) : undefined,
+          date: savingDate,
           observation: req.body.observation
         }
       });
@@ -579,6 +630,35 @@ app.post("/api/ahorros", requirePermission("ahorros", "crear"), requireAdmin, as
     if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);
   }
+});
+
+app.patch("/api/ahorros/:id", requirePermission("ahorros", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    const data = {};
+    if (req.body.date !== undefined) {
+      try {
+        data.date = parseCalendarDate(req.body.date, "la fecha del ahorro");
+      } catch (error) {
+        return res.status(400).json({ error: error.message });
+      }
+    }
+    if (req.body.observation !== undefined) {
+      if (req.body.observation !== null && typeof req.body.observation !== "string") {
+        return res.status(400).json({ error: "La observación debe ser texto" });
+      }
+      data.observation = req.body.observation;
+    }
+    if (!Object.keys(data).length) return res.status(400).json({ error: "Indique la fecha o la observación que desea modificar" });
+
+    const existing = await prisma.saving.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    if (!existing) return res.status(404).json({ error: "No se encontró el ahorro" });
+    const item = await prisma.saving.update({ where: { id: existing.id }, data });
+    await audit(req, "UPDATE", "saving", item.id, {
+      date: item.date,
+      observation: item.observation
+    });
+    res.json(item);
+  } catch (error) { next(error); }
 });
 
 app.get("/api/prestamos", requirePermission("prestamos", "consultar"), async (req, res, next) => {
@@ -1571,6 +1651,7 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
         programMonthlyAmount: req.user.role === "SOCIO" ? undefined : month.program.monthlyAmount,
         vigenciaId: month.program.vigenciaId,
         vigencia: month.program.vigencia,
+        hasWinner: Boolean(month.winnerMemberId),
         winner: req.user.role === "SOCIO" && !isOwnWin ? null : month.winner,
         winnerMemberId: req.user.role === "SOCIO" ? (isOwnWin ? req.memberId : null) : month.winnerMemberId,
         collectedAmount: req.user.role === "SOCIO" ? undefined : month.collectedAmount,
@@ -1853,13 +1934,8 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
         include: { member: { select: { id: true, firstName: true, lastName: true, raffleNumber: true } } },
         orderBy: [{ member: { lastName: "asc" } }, { member: { firstName: "asc" } }]
       });
-      let winnerEntry = null;
-      if (winnerMemberId) {
-        winnerEntry = eligibleEntries.find(({ member }) => member.id === winnerMemberId);
-      } else if (winningNumber) {
-        winnerEntry = eligibleEntries.find(({ member }) => member.raffleNumber === winningNumber);
-      }
-      if ((winnerMemberId || winningNumber) && !winnerEntry) {
+      const winnerEntry = resolveRaffleWinner(eligibleEntries, winningNumber, winnerMemberId);
+      if (winnerMemberId && !winnerEntry) {
         const error = new Error("El ganador debe ser un socio activo que haya pagado antes del sorteo");
         error.status = 400;
         throw error;
@@ -1898,7 +1974,7 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
         where: { id: month.id },
         data: {
           collectedAmount,
-          winningNumber: winnerEntry ? (winningNumber || winnerEntry.member.raffleNumber) : null,
+          winningNumber: winningNumber || winnerEntry?.member.raffleNumber || null,
           winnerMemberId: winnerEntry?.memberId || null,
           prize: payout.prize,
           adminCommission: payout.adminCommission,
@@ -1919,6 +1995,7 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
     await audit(req, "RAFFLE_DRAW_CLOSED", "raffle_month", result.id, {
       collectedAmount: String(result.collectedAmount),
       winnerMemberId: result.winnerMemberId,
+      winningNumber: result.winningNumber,
       adminCommission: String(result.adminCommission),
       distributions: result.distributions.length
     });

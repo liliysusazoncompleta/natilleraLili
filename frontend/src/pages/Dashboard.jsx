@@ -3,6 +3,7 @@ import { Grid, Card, CardContent, Typography, Box, CircularProgress, Alert } fro
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 import { api } from "../api";
 import { useAuthStore } from "../store";
+import { formatDateValue } from "../localization";
 import FilterBar from "../components/FilterBar";
 
 const colors = ["#12372A", "#D4A72C", "#5F8D4E", "#C84C3C", "#4D77FF"];
@@ -117,7 +118,7 @@ export default function Dashboard() {
                   <Card sx={{ height: "100%" }}>
                     <CardContent>
                       <Typography variant="subtitle1" fontWeight={700}>
-                        {monthNames[raffle.month - 1]} · {new Date(raffle.drawAt).toLocaleDateString("es-CO")}
+                        {monthNames[raffle.month - 1]} · {formatDateValue(raffle.drawAt, { timeZone: "America/Bogota" })}
                       </Typography>
                       <Typography>
                         Cuota: {new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP" }).format(Number(raffle.amount))}

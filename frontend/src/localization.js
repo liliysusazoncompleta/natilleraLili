@@ -1,10 +1,12 @@
 const fieldLabels = {
-  id: "Código",
   email: "Correo electrónico",
   passwordHash: "Contraseña cifrada",
   role: "Rol",
   status: "Estado",
   year: "Año",
+  collectionFrequencyDays: "Frecuencia de recaudo",
+  startDate: "Inicio de la vigencia",
+  lastPaymentDate: "Último pago de la vigencia",
   closedAt: "Fecha de cierre",
   createdAt: "Fecha de creación",
   updatedAt: "Última actualización",
@@ -73,7 +75,6 @@ const fieldLabels = {
   roleSnapshot: "Rol al cierre",
   action: "Acción",
   entity: "Registro",
-  entityId: "Código del registro",
   metadata: "Detalles",
   ipAddress: "Dirección IP",
   total: "Total",
@@ -82,6 +83,8 @@ const fieldLabels = {
   pageSize: "Registros por página",
   format: "Formato"
 };
+
+const internalIdentifierFields = new Set(["id", "entityid", "code", "codigo"]);
 
 const enumLabels = {
   SOCIO: "Socio",
@@ -126,11 +129,49 @@ const currencyFields = new Set([
 
 const dateFields = new Set([
   "date", "birthDate", "joinedAt", "closedAt", "createdAt", "updatedAt",
-  "deletedAt", "expiresAt", "revokedAt", "dueDate", "interestAnchorAt", "lastInterestAt", "annulledAt", "discountedAt", "lastPaymentDate"
+  "deletedAt", "expiresAt", "revokedAt", "dueDate", "interestAnchorAt", "lastInterestAt", "annulledAt", "discountedAt", "lastPaymentDate",
+  "startDate"
 ]);
 
+const dateOnlyFields = new Set([
+  "date", "birthDate", "joinedAt", "dueDate", "interestAnchorAt", "lastInterestAt",
+  "startDate", "lastPaymentDate"
+]);
+
+export function formatDateValue(value, { dateOnly = false, timeZone } = {}) {
+  if (value === null || value === undefined || value === "") return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("es-CO", {
+    dateStyle: "medium",
+    ...((dateOnly || timeZone) ? { timeZone: timeZone || "UTC" } : {})
+  }).format(date);
+}
+
+export function dateInputValue(value) {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10);
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 10);
+}
+
+export function todayDateInputValue() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Bogota",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
 export function labelForField(field) {
+  if (isInternalIdentifierField(field)) return "";
   return fieldLabels[field] || field.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/^./, (letter) => letter.toLocaleUpperCase("es-CO"));
+}
+
+export function isInternalIdentifierField(field) {
+  return internalIdentifierFields.has(field.replace(/[^a-z0-9]/gi, "").toLocaleLowerCase("en-US"));
 }
 
 export function displayValue(field, value, item = {}) {
@@ -145,8 +186,7 @@ export function displayValue(field, value, item = {}) {
   if (relatedValues[field]) return String(relatedValues[field]);
 
   if (dateFields.has(field)) {
-    const date = new Date(value);
-    if (!Number.isNaN(date.getTime())) return new Intl.DateTimeFormat("es-CO", { dateStyle: "medium" }).format(date);
+    return formatDateValue(value, { dateOnly: dateOnlyFields.has(field) });
   }
 
   if (currencyFields.has(field) && Number.isFinite(Number(value))) {
