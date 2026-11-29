@@ -9,12 +9,19 @@ test("guías de socio respetan permisos y omiten operaciones administrativas", (
   assert.ok(!guides.some((guide) => guide.id === "rifa-socio"));
   assert.ok(!guides.some((guide) => guide.role === "ADMINISTRADOR"));
   assert.ok(visibleGuides("SOCIO", null).every((guide) => !guide.module));
+  assert.ok(guides.some((guide) => guide.id === "contacto-propietario"));
 });
 
 test("administrador tiene todas las guías y rutas válidas", () => {
   assert.equal(visibleGuides("ADMINISTRADOR", null).length, helpGuides.length);
   assert.equal(new Set(helpGuides.map((guide) => guide.id)).size, helpGuides.length);
   assert.ok(helpGuides.every((guide) => guide.title && guide.example.length >= 2 && guide.steps.length && (!guide.path || guide.path.startsWith("/"))));
+});
+
+test("contacto de la propietaria está disponible para todos los roles en Ayuda", () => {
+  for (const role of ["SOCIO", "ADMINISTRADOR"]) {
+    assert.ok(visibleGuides(role, null).some((guide) => guide.id === "contacto-propietario"));
+  }
 });
 
 test("búsqueda tolera acentos, plurales y preguntas sin coincidencia", () => {

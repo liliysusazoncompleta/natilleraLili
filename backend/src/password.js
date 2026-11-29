@@ -18,7 +18,8 @@ export async function verifyPasswordChange(currentPassword, newPassword, hash) {
 }
 
 export function canAccessWithoutMember(role, memberId, path) {
-  return role !== "SOCIO" || Boolean(memberId) || ["/perfil", "/auth/permisos"].includes(path);
+  return role !== "SOCIO" || Boolean(memberId) || ["/perfil", "/auth/permisos", "/reglas", "/app-contact"].includes(path)
+    || path.startsWith("/reglas/");
 }
 
 export async function savePasswordChange(prisma, user, passwordHash) {

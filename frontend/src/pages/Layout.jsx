@@ -14,6 +14,7 @@ import LogoutIcon from "@mui/icons-material/Logout";
 import ManageAccountsIcon from "@mui/icons-material/ManageAccounts";
 import SettingsIcon from "@mui/icons-material/Settings";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
+import GavelIcon from "@mui/icons-material/Gavel";
 import { useAuthStore } from "../store";
 import { api } from "../api";
 
@@ -23,6 +24,7 @@ const links = [
   ["/socios", "Socios", <PeopleIcon />],
   ["/perfil", "Mi perfil", <PeopleIcon />, "perfil"],
   ["/ayuda", "Ayuda", <HelpOutlineIcon />],
+  ["/reglas", "Reglas", <GavelIcon />],
   ["/ahorros", "Ahorros", <SavingsIcon />],
   ["/prestamos", "Préstamos", <PaymentsIcon />],
   ["/pagos", "Pagos", <PaymentsIcon />],
@@ -58,7 +60,7 @@ export default function Layout() {
 
   const visibleLinks = links.filter(([to, , , module]) => {
     if (user?.role === "ADMINISTRADOR") return true;
-    if (to === "/perfil" || to === "/ayuda") return true;
+    if (to === "/perfil" || to === "/ayuda" || to === "/reglas") return true;
     if (user?.role === "SOCIO" && to === "/socios") return false;
     const permissionModule = module || to.slice(1);
     const grants = permissions?.[permissionModule];
