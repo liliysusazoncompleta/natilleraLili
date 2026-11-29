@@ -189,9 +189,9 @@ Referencias: [variables entre servicios](https://docs.railway.com/variables#refe
 
 El script histórico `database/migracion_ventas_actividades.sql` no debe ejecutarse sin la revisión y el plan anteriores. Registre los ingresos y costos generales sin incluir las ventas detalladas, pues estas se suman automáticamente; sus saldos se consultan en Deudas y no se descuentan en la liquidación.
 
-Las ventas y sus abonos solo se pueden registrar o modificar mientras la vigencia esté abierta. Un socio puede comprar productos aunque no figure entre los participantes de la actividad.
+Las ventas y sus abonos solo se pueden registrar o modificar mientras la vigencia esté abierta. En la tabla de ventas, el administrador puede editar la cantidad o eliminar una venta; si elimina una venta con abonos, estos también se eliminan y quedan registrados en la auditoría. Los registros de vigencias cerradas se conservan sin cambios. Un socio puede comprar productos aunque no figure entre los participantes de la actividad.
 
-En **Actividades > Ventas > Administrar productos**, registre previamente el nombre, costo y precio unitario de cada producto de la actividad. Para vender, seleccione comprador y producto, ingrese cantidad y abono; el valor adquirido se calcula automáticamente. Al modificar un producto, los precios nuevos se aplican solo a ventas futuras. Las ventas anteriores conservan sus datos y pueden editarse en cantidad, siempre que el valor no quede por debajo de lo abonado.
+En **Actividades > Ventas > Administrar productos**, registre previamente el nombre, costo y precio unitario de cada producto de la actividad. Para vender, seleccione comprador y producto, ingrese cantidad y abono; el valor adquirido se calcula automáticamente. Al modificar un producto, los precios nuevos se aplican solo a ventas futuras. Las ventas anteriores conservan sus datos y pueden editarse en cantidad, siempre que el valor no quede por debajo de lo abonado. Al eliminar una venta, la confirmación advierte si también se eliminarán abonos asociados.
 
 El script histórico `database/migracion_catalogo_productos_actividad.sql` también requiere esa revisión previa. Los productos deben registrarse en el catálogo para nuevas ventas.
 
