@@ -30,14 +30,20 @@ export function canPublishRules({ hasContent, activeContactCount }) {
   return Boolean(hasContent) && Number.isInteger(activeContactCount) && activeContactCount > 0;
 }
 
+export function rulesContent({ description, content }) {
+  const cleanDescription = typeof description === "string" ? description.trim() : "";
+  const cleanContent = typeof content === "string" ? content.trim() : "";
+  return cleanDescription || cleanContent;
+}
+
 export function validateRulesMetadata({ title, description, content }) {
   const cleanTitle = typeof title === "string" ? title.trim() : "";
   const cleanDescription = typeof description === "string" ? description.trim() : "";
   const cleanContent = typeof content === "string" ? content.trim() : "";
   if (!cleanTitle || cleanTitle.length > 160) throw new RangeError("El título es obligatorio y no puede superar 160 caracteres");
-  if (cleanDescription.length > 10000) throw new RangeError("La descripción no puede superar 10.000 caracteres");
-  if (!cleanContent || cleanContent.length > 100000) throw new RangeError("El contenido de las reglas es obligatorio y no puede superar 100.000 caracteres");
-  return { title: cleanTitle, description: cleanDescription, content: cleanContent };
+  if (cleanDescription.length > 100000) throw new RangeError("La descripción no puede superar 100.000 caracteres");
+  if (cleanContent.length > 100000) throw new RangeError("El contenido de las reglas no puede superar 100.000 caracteres");
+  return { title: cleanTitle, description: cleanDescription, content: cleanDescription || cleanContent };
 }
 
 export function validateConsultationContact(input) {
