@@ -24,6 +24,8 @@
 
 ## Operación diaria
 
+- En **Ayuda**, todos los usuarios pueden consultar el contacto de la propietaria. El nombre, teléfono, ubicación, estado del software y número telefónico de llamada se administran mediante las variables de entorno `APP_OWNER_NAME`, `APP_OWNER_PHONE`, `APP_OWNER_LOCATION`, `APP_OWNER_STATUS` y `APP_OWNER_TEL`; para actualizar estos datos, cambie los parámetros del backend y reinícielo. En móviles aparece el botón **Llamar**.
+
 - Registre aportes desde Ahorros.
 - En **Vigencias**, indique el año, la frecuencia de recaudo (cada 15 o cada 30 días), la fecha de inicio, la fecha límite del último pago y los porcentajes de comisión para actividades, préstamos y rifas (de 0 % a 100 %). Las fechas deben estar dentro del año elegido; la configuración no crea pagos automáticamente. Puede editar una vigencia para cambiar estos datos. La comisión de rifas aplica a sorteos futuros; los sorteos cerrados conservan su comisión original.
 - Al crear un ahorro, seleccione la vigencia y el socio para ver la fecha de su último ahorro registrado en esa vigencia.

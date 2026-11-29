@@ -10,6 +10,7 @@ import cron from "node-cron";
 import swaggerUi from "swagger-ui-express";
 import { PrismaClient } from "@prisma/client";
 import { createAppConfig } from "./config.js";
+import { getAppContact } from "./app-contact.js";
 import { canAccessWithoutMember, savePasswordChange, validatePassword, verifyPasswordChange } from "./password.js";
 import { addMonthsClamped, allocatePayment, calculateMonthlyInterest, roundMoney, validateLoanTerms } from "./loan-finance.js";
 import { createLoan, updateLoan } from "./loan-creation.js";
@@ -284,6 +285,13 @@ function parseActivityAmount(value, label) {
 }
 
 app.get("/api/health", (_req, res) => res.json({ status: "ok", service: "La Natillera de Lili" }));
+app.get("/api/app-contact", (_req, res, next) => {
+  try {
+    res.json(getAppContact());
+  } catch (error) {
+    next(error);
+  }
+});
 
 app.post("/api/auth/login", async (req, res, next) => {
   try {
