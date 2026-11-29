@@ -81,6 +81,7 @@ export default function Rules() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [noticeSeverity, setNoticeSeverity] = useState("success");
   const [refreshKey, setRefreshKey] = useState(0);
   const [newDialog, setNewDialog] = useState(false);
   const [metadataEditing, setMetadataEditing] = useState(false);
@@ -153,8 +154,12 @@ export default function Rules() {
 
   function refresh() {
     setError("");
-    setNotice("");
     setRefreshKey((key) => key + 1);
+  }
+
+  function showNotice(message, severity = "success") {
+    setNotice(message);
+    setNoticeSeverity(severity);
   }
 
   function updateContactField(field, value, create = false) {
@@ -174,7 +179,7 @@ export default function Rules() {
       setNewDialog(false);
       setNewRule({ vigenciaId: "", title: "", description: "", contact: { ...emptyContact } });
       setSelectedId(data.vigenciaId);
-      setNotice("Se creó el borrador de reglas y se asignó el contacto principal.");
+      showNotice("Se creó el borrador de reglas y se asignó el contacto principal.");
       setRefreshKey((key) => key + 1);
     } catch (saveError) {
       setError(apiError(saveError, "No fue posible crear el borrador."));
@@ -189,7 +194,7 @@ export default function Rules() {
     try {
       await api.patch(`/reglas/${selectedId}`, metadata);
       setMetadataEditing(false);
-      setNotice("Se guardaron los datos de la vigencia.");
+      showNotice("Se guardaron los datos de la vigencia.");
       refresh();
     } catch (saveError) {
       setError(apiError(saveError, "No fue posible guardar los datos."));
@@ -215,7 +220,7 @@ export default function Rules() {
           "X-File-Name": encodeURIComponent(file.name)
         }
       });
-      setNotice("Se cargó una nueva versión del documento.");
+      showNotice("Se cargó una nueva versión del documento.");
       refresh();
     } catch (uploadError) {
       setError(apiError(uploadError, "No fue posible cargar el documento PDF."));
@@ -228,11 +233,31 @@ export default function Rules() {
     setBusy(true);
     setError("");
     try {
-      await api.post(`/reglas/${selectedId}/publicar`);
-      setNotice("Las reglas quedaron publicadas.");
+      const { data } = await api.post(`/reglas/${selectedId}/publicar`);
+      showNotice(data.alreadyPublished ? "Las reglas ya estaban publicadas para los socios." : "Las reglas quedaron publicadas.");
       refresh();
     } catch (publishError) {
       setError(apiError(publishError, "No fue posible publicar las reglas."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteRules() {
+    const confirmed = window.confirm(
+      `¿Eliminar definitivamente las reglas de ${period.year} (“${period.title}”)? Esta acción eliminará todas las versiones PDF, los contactos y el historial, y no se puede deshacer.`
+    );
+    if (!confirmed) return;
+    setBusy(true);
+    setError("");
+    try {
+      const { data } = await api.delete(`/reglas/${selectedId}`);
+      setPdfUrl("");
+      setSelectedId("");
+      showNotice(data.message || "Se eliminaron las reglas, sus PDF, contactos e historial.", data.cleanupWarning ? "warning" : "success");
+      refresh();
+    } catch (deleteError) {
+      setError(apiError(deleteError, "No fue posible eliminar las reglas."));
     } finally {
       setBusy(false);
     }
@@ -266,7 +291,7 @@ export default function Rules() {
     setError("");
     try {
       await api.delete(`/reglas/${selectedId}/versiones/${version.id}`);
-      setNotice("Se eliminó la versión seleccionada.");
+      showNotice("Se eliminó la versión seleccionada.");
       refresh();
     } catch (deleteError) {
       setError(apiError(deleteError, "No fue posible eliminar la versión."));
@@ -295,7 +320,7 @@ export default function Rules() {
         await api.post(`/reglas/${selectedId}/contactos`, contactForm);
       }
       setContactDialog(null);
-      setNotice("Se guardó el contacto para consultas.");
+      showNotice("Se guardó el contacto para consultas.");
       refresh();
     } catch (contactError) {
       setError(apiError(contactError, "No fue posible guardar el contacto."));
@@ -309,7 +334,7 @@ export default function Rules() {
     setError("");
     try {
       await api.patch(`/reglas/${selectedId}/contactos/${contact.id}`, { active: !contact.active });
-      setNotice(contact.active ? "Se desactivó el contacto." : "Se activó el contacto.");
+      showNotice(contact.active ? "Se desactivó el contacto." : "Se activó el contacto.");
       refresh();
     } catch (contactError) {
       setError(apiError(contactError, "No fue posible actualizar el contacto."));
@@ -325,7 +350,7 @@ export default function Rules() {
     ].join("\n");
     try {
       await navigator.clipboard.writeText(value);
-      setNotice("Se copió la información de contacto.");
+      showNotice("Se copió la información de contacto.");
     } catch {
       setError("No fue posible copiar la información. Puede seleccionarla y copiarla manualmente.");
     }
@@ -346,7 +371,7 @@ export default function Rules() {
         </Button>}
       </Stack>
       {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError("")}>{error}</Alert>}
-      {notice && <Alert severity="success" sx={{ mb: 2 }} onClose={() => setNotice("")}>{notice}</Alert>}
+      {notice && <Alert severity={noticeSeverity} sx={{ mb: 2 }} onClose={() => setNotice("")}>{notice}</Alert>}
       {loading && <Stack direction="row" spacing={1} alignItems="center"><CircularProgress size={20} /><Typography>Cargando reglas...</Typography></Stack>}
       {!loading && isAdmin && !periods.length && !availableTerms.length && (
         <Alert severity="info" sx={{ mb: 2 }}>No hay vigencias disponibles para crear reglas.</Alert>
@@ -354,7 +379,10 @@ export default function Rules() {
       {!loading && periods.length > 0 && (
         <FormControl fullWidth sx={{ mb: 3 }}>
           <InputLabel id="rules-period-label">Vigencia</InputLabel>
-          <Select labelId="rules-period-label" value={selectedId} label="Vigencia" onChange={(event) => setSelectedId(event.target.value)}>
+          <Select labelId="rules-period-label" value={selectedId} label="Vigencia" onChange={(event) => {
+            setNotice("");
+            setSelectedId(event.target.value);
+          }}>
             {periods.map((item) => <MenuItem key={item.vigenciaId} value={item.vigenciaId}>{item.year} · {item.title}</MenuItem>)}
           </Select>
         </FormControl>
@@ -387,14 +415,19 @@ export default function Rules() {
                     {period.canModify ? `Quedan ${period.daysRemaining} día(s) para modificar las reglas.` : "El período de modificación terminó; el documento oficial solo puede consultarse y descargarse."}
                   </Typography>}
                 </Box>
-                {isAdmin && period.canModify && (
+                {isAdmin && (
                   <Stack direction={{ xs: "row", sm: "column" }} spacing={1} alignItems="flex-start">
                     {metadataEditing ? (
                       <>
                         <Button variant="contained" disabled={busy} onClick={saveMetadata}>Guardar</Button>
                         <Button onClick={() => { setMetadataEditing(false); setMetadata({ title: period.title, description: period.description || "" }); }}>Cancelar</Button>
                       </>
-                    ) : <Button onClick={() => setMetadataEditing(true)}>Editar datos</Button>}
+                    ) : (
+                      <>
+                        {period.canModify && <Button onClick={() => setMetadataEditing(true)}>Editar datos</Button>}
+                        <Button color="error" onClick={deleteRules} disabled={busy}>Eliminar regla</Button>
+                      </>
+                    )}
                   </Stack>
                 )}
               </Stack>
@@ -439,10 +472,15 @@ export default function Rules() {
                       ))}
                     </Stack>
                   )}
-                  {isAdmin && period.canModify && (
+                  {isAdmin && (
                     <Button variant="contained" sx={{ mt: 2 }} disabled={busy || !period.versions.length || !currentContactCount} onClick={publishRules}>
-                      {period.publishedAt ? "Publicar versión más reciente" : "Publicar reglas"}
+                      {period.publishedAt ? "Publicar / verificar publicación" : "Publicar reglas"}
                     </Button>
+                  )}
+                  {isAdmin && (!period.versions.length || !currentContactCount) && (
+                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                      Para publicar, cargue un PDF y asegúrese de que haya al menos un contacto activo con rol Administrador.
+                    </Typography>
                   )}
                   {activeVersion && (
                     <Box sx={{ mt: 2 }}>

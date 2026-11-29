@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  modificationWindow, normalizePdfFileName, rulesStatus,
+  canPublishRules, modificationWindow, normalizePdfFileName, rulesStatus,
   validateConsultationContact, validatePdfBuffer, validateRulesMetadata
 } from "./rules-policy.js";
 
@@ -21,6 +21,15 @@ test("rules state reflects draft, publication, active window, definitive and his
   assert.equal(rulesStatus({ ...rules, publishedAt: new Date("2026-01-01") }, new Date("2026-01-20")), "VIGENTE");
   assert.equal(rulesStatus({ ...rules, publishedAt: new Date("2026-01-01") }, new Date("2026-02-14")), "DEFINITIVA");
   assert.equal(rulesStatus({ ...rules, publishedAt: new Date("2026-01-01"), year: 2025 }, new Date("2026-01-20")), "HISTORICA");
+});
+
+test("a draft remains publishable after its modification window expires when requirements are met", () => {
+  const startDate = "2026-01-15T00:00:00.000Z";
+  const now = new Date("2026-03-01T00:00:00.000Z");
+  assert.equal(modificationWindow(startDate, now).canModify, false);
+  assert.equal(canPublishRules({ hasPdf: true, activeContactCount: 1 }), true);
+  assert.equal(canPublishRules({ hasPdf: false, activeContactCount: 1 }), false);
+  assert.equal(canPublishRules({ hasPdf: true, activeContactCount: 0 }), false);
 });
 
 test("rules metadata and administrator consultation contacts are validated", () => {
