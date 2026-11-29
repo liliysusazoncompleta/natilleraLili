@@ -15,7 +15,7 @@ import { addMonthsClamped, allocatePayment, calculateMonthlyInterest, roundMoney
 import { createLoan, updateLoan } from "./loan-creation.js";
 import { summarizeLoanPayments } from "./debt-summary.js";
 import { loadSettlement, saveSettlement } from "./liquidation.js";
-import { calculateActivityGains, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
 import {
@@ -2137,6 +2137,16 @@ app.get("/api/deudas/pendientes", requirePermission("deudas", "consultar"), asyn
         { document: { contains: search, mode: "insensitive" } }
       ] } : {})
     };
+    const loanConditions = [{ OR: [{ balance: { gt: 0 } }, { pendingInterest: { gt: 0 } }] }];
+    if (memberFilter) loanConditions.push({ memberId: memberFilter });
+    if (search) loanConditions.push({ OR: [
+      { borrowerName: { contains: search, mode: "insensitive" } },
+      { member: { OR: [
+        { firstName: { contains: search, mode: "insensitive" } },
+        { lastName: { contains: search, mode: "insensitive" } },
+        { document: { contains: search, mode: "insensitive" } }
+      ] } }
+    ] });
     const [participants, loans, raffleFees, sales] = await Promise.all([
       prisma.activityParticipant.findMany({
         where: { activity: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) }, member: memberWhere },
@@ -2144,8 +2154,7 @@ app.get("/api/deudas/pendientes", requirePermission("deudas", "consultar"), asyn
       }),
       prisma.loan.findMany({
         where: {
-          deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}), member: memberWhere,
-          OR: [{ balance: { gt: 0 } }, { pendingInterest: { gt: 0 } }]
+          deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}), AND: loanConditions
         },
         include: { member: true }
       }),
@@ -2165,15 +2174,16 @@ app.get("/api/deudas/pendientes", requirePermission("deudas", "consultar"), asyn
 
     const byMember = new Map();
     const entryFor = (member) => {
-      if (!byMember.has(member.id)) {
-        byMember.set(member.id, {
-          memberId: member.id,
-          memberName: `${member.firstName} ${member.lastName}`,
+      const key = member?.id || "sin-socio-asociado";
+      if (!byMember.has(key)) {
+        byMember.set(key, {
+          memberId: member?.id || null,
+          memberName: member ? `${member.firstName} ${member.lastName}` : "Sin socio asociado",
           activities: [], sales: [], raffles: [], loans: [],
           totals: { activities: 0, sales: 0, raffles: 0, loans: 0, total: 0 }
         });
       }
-      return byMember.get(member.id);
+      return byMember.get(key);
     };
     const add = (entry, key, detail) => {
       entry[key].push(detail);
@@ -2550,7 +2560,10 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
       prisma.loanPayment.aggregate({ where: { annulledAt: null, loan: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } }, _sum: { interest: true } }),
       prisma.loan.count({ where: { ... (vigenciaId ? { vigenciaId } : {}), deletedAt: null, status: "ACTIVO" } }),
       prisma.loan.count({ where: { ... (vigenciaId ? { vigenciaId } : {}), deletedAt: null, status: { in: ["FINALIZADO", "PAGADO"] } } }),
-      prisma.activityParticipant.aggregate({ where: { activity: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } }, _sum: { gain: true } }),
+      prisma.activity.findMany({
+        where: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) },
+        include: { sales: true }
+      }),
       prisma.activitySale.findMany({
         where: { activity: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } },
         include: { payments: { select: { amount: true } } }
@@ -2582,8 +2595,8 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
       prestamosActivos: activeLoans,
       prestamosFinalizados: completedLoans,
       sociosActivos: activeMembers,
-      gananciasActividades: activities._sum.gain || 0,
-      gananciasPrestamos: collectedInterest._sum.interest || 0,
+      gananciasActividades: roundMoney(activities.reduce((sum, activity) => sum + calculateActivityProfit(activity, activity.sales), 0)),
+      gananciasPrestamos: loans._sum.generatedInterest || 0,
       gananciasRifas: roundMoney(Number(monthlyRaffleGains._sum.amount || 0) + Number(legacyRaffleGains._sum.amount || 0) + Number(legacyWinnerPrizes._sum.prize || 0)),
       comisionAdministrativa: null,
       valorTotalEntregar: closedAmounts?._count ? closedAmounts._sum.finalAmount : null

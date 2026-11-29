@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateActivityGains, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
 
 test("activity gains are restricted to participants and allocated by their savings", () => {
   const gains = calculateActivityGains({
@@ -73,6 +73,14 @@ test("activity product cost is optional and defaults to zero", () => {
   assert.equal(normalizeOptionalActivityCost("  "), 0);
   assert.equal(normalizeOptionalActivityCost("1.25"), 1.25);
   assert.throws(() => normalizeOptionalActivityCost("-1"), RangeError);
+});
+
+test("activity profit includes all registered activity income and product sales", () => {
+  assert.equal(calculateActivityProfit(
+    { income: "100.00", costs: "20.00" },
+    [{ quantity: 2, unitCost: "5.00", unitPrice: "15.00" }]
+  ), 100);
+  assert.equal(calculateActivityProfit({ income: "10.00", costs: "20.00" }, []), 0);
 });
 
 test("sale amounts reject invalid quantities and totals beyond the database limit", () => {
