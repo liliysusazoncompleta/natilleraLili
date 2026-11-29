@@ -13,7 +13,7 @@ import { createAppConfig } from "./config.js";
 import { getAppContact } from "./app-contact.js";
 import { readRulePdf, removeRulePdf } from "./rules-files.js";
 import { createRulesPdf, createRulesWord } from "./rules-documents.js";
-import { canPublishRules, modificationWindow, rulesStatus, validateConsultationContact, validateRulesMetadata } from "./rules-policy.js";
+import { canPublishRules, modificationWindow, rulesContent, rulesStatus, validateConsultationContact, validateRulesMetadata } from "./rules-policy.js";
 import { canAccessWithoutMember, savePasswordChange, validatePassword, verifyPasswordChange } from "./password.js";
 import { addMonthsClamped, allocatePayment, calculateMonthlyInterest, roundMoney, validateLoanTerms } from "./loan-finance.js";
 import { createLoan, updateLoan } from "./loan-creation.js";
@@ -479,12 +479,13 @@ function ruleDocumentFileName(title, year, extension) {
 
 function ruleContentChecksum(period) {
   return crypto.createHash("sha256")
-    .update(JSON.stringify([period.vigencia.year, period.title, period.description, period.content]))
+    .update(JSON.stringify([period.vigencia.year, period.title, rulesContent(period)]))
     .digest("hex");
 }
 
 async function createRulesVersion(client, period, actorUserId, publishedAt) {
   const checksum = ruleContentChecksum(period);
+  const content = rulesContent(period);
   const latest = await client.ruleVersion.findFirst({
     where: { rulePeriodId: period.id }, orderBy: { version: "desc" }
   });
@@ -500,7 +501,7 @@ async function createRulesVersion(client, period, actorUserId, publishedAt) {
       version: (latest?.version || 0) + 1,
       title: period.title,
       description: period.description,
-      content: period.content,
+      content,
       fileName: ruleDocumentFileName(period.title, period.vigencia.year, "pdf"),
       filePath: null,
       fileSize: null,
@@ -574,7 +575,7 @@ function publicRulePeriod(period, role) {
     year: period.vigencia.year,
     title: period.title,
     description: period.description,
-    content: period.content,
+    content: rulesContent(period),
     status,
     publishedAt: period.publishedAt,
     startDate: period.vigencia.startDate,
@@ -612,9 +613,9 @@ async function updateRuleStatuses() {
                 where: { rulePeriodId: period.id }, orderBy: { version: "desc" }
               })
             ]);
-            const hasContent = Boolean(period.content.trim()) || Boolean(latest?.filePath);
+            const hasContent = Boolean(rulesContent(period)) || Boolean(latest?.filePath);
             if (canPublishRules({ hasContent, activeContactCount })) {
-              const version = period.content.trim()
+              const version = rulesContent(period)
                 ? await createRulesVersion(tx, period, period.createdById, now)
                 : await tx.ruleVersion.update({ where: { id: latest.id }, data: { publishedAt: now } });
               const published = await tx.rulePeriod.update({
@@ -802,7 +803,9 @@ app.patch("/api/reglas/:vigenciaId", requireAdmin, async (req, res, next) => {
     const metadata = validateRulesMetadata({
       title: req.body.title ?? period.title,
       description: req.body.description ?? period.description,
-      content: req.body.content ?? period.content
+      content: req.body.description !== undefined
+        ? req.body.description
+        : req.body.content ?? period.content ?? period.description
     });
     const updated = await prisma.$transaction(async (tx) => {
       const item = await tx.rulePeriod.update({ where: { id: period.id }, data: metadata });
@@ -837,7 +840,7 @@ app.post("/api/reglas/:vigenciaId/versiones", requireAdmin, async (req, res, nex
     if (!period) return res.status(404).json({ error: "No se encontró el reglamento" });
     const locked = ruleModificationError(period);
     if (locked) throw locked;
-    if (!period.content.trim()) return res.status(409).json({ error: "Escriba el contenido de las reglas antes de guardar una versión" });
+    if (!rulesContent(period)) return res.status(409).json({ error: "Escriba las reglas en el campo Descripción antes de guardar una versión" });
     const currentChecksum = ruleContentChecksum(period);
     const version = await prisma.$transaction(async (tx) => {
       const latestVersion = await tx.ruleVersion.findFirst({
@@ -868,8 +871,8 @@ app.post("/api/reglas/:vigenciaId/publicar", requireAdmin, async (req, res, next
     const period = await findRulePeriod(req.params.vigenciaId);
     if (!period) return res.status(404).json({ error: "No se encontró el reglamento" });
     const latestVersion = await prisma.ruleVersion.findFirst({ where: { rulePeriodId: period.id }, orderBy: { version: "desc" } });
-    if (!period.content.trim() && !latestVersion?.filePath) {
-      return res.status(409).json({ error: "Escriba el contenido de las reglas antes de publicarlas" });
+    if (!rulesContent(period) && !latestVersion?.filePath) {
+      return res.status(409).json({ error: "Escriba las reglas en el campo Descripción antes de publicarlas" });
     }
     const now = new Date();
     const updated = await prisma.$transaction(async (tx) => {
@@ -879,9 +882,9 @@ app.post("/api/reglas/:vigenciaId/publicar", requireAdmin, async (req, res, next
           user: { role: "ADMINISTRADOR", status: "ACTIVO", deletedAt: null }
         }
       });
-      if (!canPublishRules({ hasContent: Boolean(period.content.trim()) || Boolean(latestVersion?.filePath), activeContactCount })) {
-        const error = new Error(!period.content.trim() && !latestVersion?.filePath
-          ? "Escriba el contenido de las reglas antes de publicarlas"
+      if (!canPublishRules({ hasContent: Boolean(rulesContent(period)) || Boolean(latestVersion?.filePath), activeContactCount })) {
+        const error = new Error(!rulesContent(period) && !latestVersion?.filePath
+          ? "Escriba las reglas en el campo Descripción antes de publicarlas"
           : "Asigne al menos un contacto activo con rol Administrador antes de publicar");
         error.status = 409;
         throw error;
@@ -890,11 +893,11 @@ app.post("/api/reglas/:vigenciaId/publicar", requireAdmin, async (req, res, next
         where: { rulePeriodId: period.id }, orderBy: { version: "desc" }
       });
       const unchangedPublishedVersion = period.publishedAt && latest?.publishedAt &&
-        (period.content.trim() ? latest.checksum === ruleContentChecksum(period) : Boolean(latest.filePath));
+        (rulesContent(period) ? latest.checksum === ruleContentChecksum(period) : Boolean(latest.filePath));
       if (unchangedPublishedVersion) {
         return { status: period.status, publishedAt: period.publishedAt, version: latest.version, alreadyPublished: true };
       }
-      const currentVersion = period.content.trim()
+      const currentVersion = rulesContent(period)
         ? await createRulesVersion(tx, period, req.user.sub, now)
         : await tx.ruleVersion.update({ where: { id: latest.id }, data: { publishedAt: latest.publishedAt || now } });
       const published = await tx.rulePeriod.update({

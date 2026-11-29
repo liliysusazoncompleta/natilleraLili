@@ -22,3 +22,14 @@ test("generates a DOCX package from rules content", async () => {
   assert.ok(word.length > 500);
   assert.equal(word.subarray(0, 2).toString("ascii"), "PK");
 });
+
+test("generates PDF and DOCX when the official rules are stored in description", async () => {
+  const descriptionOnlyRules = { ...rules, description: rules.content, content: "" };
+  const [pdf, word] = await Promise.all([
+    createRulesPdf(descriptionOnlyRules),
+    createRulesWord(descriptionOnlyRules)
+  ]);
+  assert.equal(pdf.subarray(0, 5).toString("ascii"), "%PDF-");
+  assert.ok(pdf.includes(Buffer.from("%%EOF")));
+  assert.equal(word.subarray(0, 2).toString("ascii"), "PK");
+});

@@ -14,6 +14,7 @@ function formattedDate(value) {
 }
 
 export async function createRulesPdf({ title, description, content, year, publishedAt }) {
+  const body = content?.trim() || description?.trim() || "";
   const document = new PDFDocument({ size: "LETTER", margins: { top: 56, bottom: 56, left: 60, right: 60 }, info: {
     Title: `${title} ${year}`,
     Subject: "Reglamento anual",
@@ -31,7 +32,7 @@ export async function createRulesPdf({ title, description, content, year, publis
   document.font("Helvetica").fontSize(10).fillColor("#444444")
     .text(`Publicado: ${formattedDate(publishedAt)}`, { align: "center" });
   document.moveDown(1.5);
-  if (description?.trim()) {
+  if (description?.trim() && description.trim() !== body) {
     document.fillColor("#111111").font("Helvetica-Bold").fontSize(12).text("Descripción general");
     document.moveDown(0.35);
     document.font("Helvetica").fontSize(11).text(description.trim(), { align: "justify", lineGap: 3 });
@@ -40,7 +41,7 @@ export async function createRulesPdf({ title, description, content, year, publis
   document.fillColor("#111111").font("Helvetica-Bold").fontSize(14).text("Reglas");
   document.moveDown(0.6);
   document.font("Helvetica").fontSize(11);
-  for (const line of documentLines(content)) {
+  for (const line of documentLines(body)) {
     if (line.trim()) document.text(line, { align: "left", lineGap: 3 });
     else document.moveDown(0.65);
   }
@@ -49,6 +50,7 @@ export async function createRulesPdf({ title, description, content, year, publis
 }
 
 export async function createRulesWord({ title, description, content, year, publishedAt }) {
+  const body = content?.trim() || description?.trim() || "";
   const paragraphs = [
     new Paragraph({
       text: `${title} · ${year}`,
@@ -62,14 +64,14 @@ export async function createRulesWord({ title, description, content, year, publi
       spacing: { after: 360 }
     })
   ];
-  if (description?.trim()) {
+  if (description?.trim() && description.trim() !== body) {
     paragraphs.push(
       new Paragraph({ text: "Descripción general", heading: HeadingLevel.HEADING_1 }),
       ...documentLines(description.trim()).map((line) => new Paragraph({ text: line }))
     );
   }
   paragraphs.push(new Paragraph({ text: "Reglas", heading: HeadingLevel.HEADING_1 }));
-  paragraphs.push(...documentLines(content).map((line) => new Paragraph({ text: line })));
+  paragraphs.push(...documentLines(body).map((line) => new Paragraph({ text: line })));
 
   return Packer.toBuffer(new Document({
     creator: "La Natillera de Lili",

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  canPublishRules, modificationWindow, rulesStatus,
+  canPublishRules, modificationWindow, rulesContent, rulesStatus,
   validateConsultationContact, validateRulesMetadata
 } from "./rules-policy.js";
 
@@ -34,10 +34,16 @@ test("a draft remains publishable after its modification window expires when req
 
 test("rules metadata and administrator consultation contacts are validated", () => {
   assert.deepEqual(validateRulesMetadata({ title: " Reglamento 2026 ", description: " Reglas ", content: " Normas " }), {
-    title: "Reglamento 2026", description: "Reglas", content: "Normas"
+    title: "Reglamento 2026", description: "Reglas", content: "Reglas"
   });
+  assert.deepEqual(validateRulesMetadata({ title: "Reglamento 2026", description: " Texto oficial " }), {
+    title: "Reglamento 2026", description: "Texto oficial", content: "Texto oficial"
+  });
+  assert.equal(rulesContent({ description: "Reglas oficiales", content: "" }), "Reglas oficiales");
+  assert.equal(rulesContent({ description: "Texto oficial", content: "Contenido legado" }), "Texto oficial");
   assert.throws(() => validateRulesMetadata({ title: " ", description: "" }), /El título es obligatorio/);
-  assert.throws(() => validateRulesMetadata({ title: "Reglas", description: "", content: " " }), /contenido de las reglas es obligatorio/);
+  assert.doesNotThrow(() => validateRulesMetadata({ title: "Reglas", description: "" }));
+  assert.throws(() => validateRulesMetadata({ title: "Reglas", description: "x".repeat(100001) }), /100.000 caracteres/);
   assert.throws(() => validateRulesMetadata({ title: "Reglas", description: "", content: "x".repeat(100001) }), /100.000 caracteres/);
   assert.equal(validateConsultationContact({
     contactType: "PRINCIPAL", jobTitle: "Coordinadora", phone: "3001234567",

@@ -88,9 +88,9 @@ export default function Rules() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [newDialog, setNewDialog] = useState(false);
   const [metadataEditing, setMetadataEditing] = useState(false);
-  const [metadata, setMetadata] = useState({ title: "", description: "", content: "" });
+  const [metadata, setMetadata] = useState({ title: "", description: "" });
   const [newRule, setNewRule] = useState({
-    vigenciaId: "", title: "", description: "", content: "", contact: { ...emptyContact }
+    vigenciaId: "", title: "", description: "", contact: { ...emptyContact }
   });
   const [contactDialog, setContactDialog] = useState(null);
   const [contactForm, setContactForm] = useState(emptyContact);
@@ -141,7 +141,7 @@ export default function Rules() {
         contacts: contactsResponse?.data.items || ruleResponse.data.contacts
       };
       setPeriod(current);
-      setMetadata({ title: current.title, description: current.description || "", content: current.content || "" });
+      setMetadata({ title: current.title, description: current.description || current.content || "" });
       setHistory(historyResponse.data.items || []);
       setActiveVersionId(current.currentVersion?.id || current.versions?.[current.versions.length - 1]?.id || "");
     }).catch((loadError) => {
@@ -179,7 +179,7 @@ export default function Rules() {
     try {
       const { data } = await api.post("/reglas", newRule);
       setNewDialog(false);
-      setNewRule({ vigenciaId: "", title: "", description: "", content: "", contact: { ...emptyContact } });
+      setNewRule({ vigenciaId: "", title: "", description: "", contact: { ...emptyContact } });
       setSelectedId(data.vigenciaId);
       showNotice("Se creó el borrador de reglas y se asignó el contacto principal.");
       setRefreshKey((key) => key + 1);
@@ -402,15 +402,13 @@ export default function Rules() {
                   {metadataEditing ? (
                     <Stack spacing={2}>
                       <TextField label="Título de la vigencia" value={metadata.title} onChange={(event) => setMetadata({ ...metadata, title: event.target.value })} inputProps={{ maxLength: 160 }} />
-                      <TextField label="Descripción general" value={metadata.description} onChange={(event) => setMetadata({ ...metadata, description: event.target.value })} multiline minRows={2} inputProps={{ maxLength: 10000 }} />
-                      <TextField required label="Contenido de las reglas" value={metadata.content} onChange={(event) => setMetadata({ ...metadata, content: event.target.value })} multiline minRows={10} inputProps={{ maxLength: 100000 }} />
+                      <TextField label="Descripción (reglas oficiales)" helperText="Este texto es el reglamento que se publicará y se usará para generar PDF o Word." value={metadata.description} onChange={(event) => setMetadata({ ...metadata, description: event.target.value })} multiline minRows={10} inputProps={{ maxLength: 100000 }} />
                     </Stack>
                   ) : (
                     <>
                       <Typography variant="h5" component="h2">{period.title} · {period.year}</Typography>
-                      <Typography sx={{ mt: 1, whiteSpace: "pre-wrap" }}>{period.description || "Sin descripción general."}</Typography>
                       <Typography variant="subtitle1" fontWeight={700} sx={{ mt: 2 }}>Reglas</Typography>
-                      <Typography sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}>{period.content || "El contenido de estas reglas aún no está disponible."}</Typography>
+                      <Typography sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}>{period.description || period.content || "El texto de las reglas aún no está disponible."}</Typography>
                     </>
                   )}
                   <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ mt: 2, gap: 1 }}>
@@ -427,8 +425,8 @@ export default function Rules() {
                   <Stack direction={{ xs: "row", sm: "column" }} spacing={1} alignItems="flex-start">
                     {metadataEditing ? (
                       <>
-                        <Button variant="contained" disabled={busy || !metadata.content.trim()} onClick={saveMetadata}>Guardar</Button>
-                        <Button onClick={() => { setMetadataEditing(false); setMetadata({ title: period.title, description: period.description || "", content: period.content || "" }); }}>Cancelar</Button>
+                        <Button variant="contained" disabled={busy} onClick={saveMetadata}>Guardar</Button>
+                        <Button onClick={() => { setMetadataEditing(false); setMetadata({ title: period.title, description: period.description || period.content || "" }); }}>Cancelar</Button>
                       </>
                     ) : (
                       <>
@@ -448,7 +446,7 @@ export default function Rules() {
                 <CardContent>
                   <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
                     <Typography variant="h6" component="h2">Documento oficial</Typography>
-                    {isAdmin && period.canModify && <Button startIcon={<SaveIcon />} onClick={saveVersion} disabled={busy || !period.content?.trim()}>Guardar versión</Button>}
+                    {isAdmin && period.canModify && <Button startIcon={<SaveIcon />} onClick={saveVersion} disabled={busy || !(period.content || period.description)?.trim()}>Guardar versión</Button>}
                   </Stack>
                   {!period.versions.length && <Alert severity="info" sx={{ mt: 2 }}>Aún no hay versiones generadas. El PDF y el Word se crearán desde el contenido de las reglas.</Alert>}
                   {!!period.versions.length && (
@@ -477,16 +475,16 @@ export default function Rules() {
                     </Stack>
                   )}
                   {isAdmin && (
-                    <Button variant="contained" sx={{ mt: 2 }} disabled={busy || (!period.content?.trim() && !period.versions.length) || !currentContactCount} onClick={publishRules}>
+                    <Button variant="contained" sx={{ mt: 2 }} disabled={busy} onClick={publishRules}>
                       {period.publishedAt ? "Publicar / verificar publicación" : "Publicar reglas"}
                     </Button>
                   )}
-                  {isAdmin && (!period.content?.trim() || !currentContactCount) && (
+                  {isAdmin && (!(period.content || period.description)?.trim() || !currentContactCount) && (
                     <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                      La publicación requiere contenido de reglas y un contacto activo con rol Administrador. Al vencer el plazo de 30 días se publicará automáticamente cuando se cumplan ambos requisitos.
+                      La publicación requiere texto en Descripción y un contacto activo con rol Administrador. Al vencer el plazo de 30 días se publicará automáticamente cuando se cumplan ambos requisitos. No es obligatorio cargar archivos PDF o Word.
                     </Typography>
                   )}
-                  {isAdmin && !period.publishedAt && period.content?.trim() && currentContactCount > 0 && (
+                  {isAdmin && !period.publishedAt && (period.content || period.description)?.trim() && currentContactCount > 0 && (
                     <Alert severity="info" sx={{ mt: 1 }}>
                       Este borrador se publicará automáticamente al vencer el plazo de modificación. También puedes publicarlo manualmente.
                     </Alert>
@@ -583,8 +581,7 @@ export default function Rules() {
                 </Select>
               </FormControl>
               <TextField required label="Título de la vigencia" value={newRule.title} onChange={(event) => setNewRule({ ...newRule, title: event.target.value })} inputProps={{ maxLength: 160 }} />
-              <TextField label="Descripción general" value={newRule.description} onChange={(event) => setNewRule({ ...newRule, description: event.target.value })} multiline minRows={2} inputProps={{ maxLength: 10000 }} />
-              <TextField required label="Contenido de las reglas" value={newRule.content} onChange={(event) => setNewRule({ ...newRule, content: event.target.value })} multiline minRows={10} inputProps={{ maxLength: 100000 }} />
+              <TextField label="Descripción (reglas oficiales)" helperText="Este texto será la regla que se publicará. Los formatos PDF o Word no necesitan cargarse." value={newRule.description} onChange={(event) => setNewRule({ ...newRule, description: event.target.value })} multiline minRows={10} inputProps={{ maxLength: 100000 }} />
               <Typography variant="subtitle1" fontWeight={700}>Contacto principal para consultas</Typography>
               <ContactFields
                 form={newRule.contact}
@@ -595,7 +592,7 @@ export default function Rules() {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setNewDialog(false)}>Cancelar</Button>
-            <Button type="submit" variant="contained" disabled={busy || !newRule.vigenciaId || !newRule.contact.userId || !newRule.content.trim()}>
+            <Button type="submit" variant="contained" disabled={busy || !newRule.vigenciaId || !newRule.contact.userId}>
               Crear borrador
             </Button>
           </DialogActions>
