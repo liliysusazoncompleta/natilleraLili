@@ -13,7 +13,7 @@ import { PrismaClient } from "@prisma/client";
 import { createAppConfig } from "./config.js";
 import { getAppContact } from "./app-contact.js";
 import { readRulePdf, removeRulePdf, storeRulePdf } from "./rules-files.js";
-import { modificationWindow, normalizePdfFileName, rulesStatus, validateConsultationContact, validatePdfBuffer, validateRulesMetadata } from "./rules-policy.js";
+import { canPublishRules, modificationWindow, normalizePdfFileName, rulesStatus, validateConsultationContact, validatePdfBuffer, validateRulesMetadata } from "./rules-policy.js";
 import { canAccessWithoutMember, savePasswordChange, validatePassword, verifyPasswordChange } from "./password.js";
 import { addMonthsClamped, allocatePayment, calculateMonthlyInterest, roundMoney, validateLoanTerms } from "./loan-finance.js";
 import { createLoan, updateLoan } from "./loan-creation.js";
@@ -661,6 +661,44 @@ app.get("/api/reglas/:vigenciaId", async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+app.delete("/api/reglas/:vigenciaId", requireAdmin, async (req, res, next) => {
+  try {
+    const period = await prisma.rulePeriod.findUnique({
+      where: { vigenciaId: req.params.vigenciaId },
+      select: {
+        id: true,
+        title: true,
+        versions: { select: { filePath: true, fileName: true } }
+      }
+    });
+    if (!period) return res.status(404).json({ error: "No se encontró el reglamento" });
+    await prisma.$transaction(async (tx) => {
+      await tx.rulePeriod.delete({ where: { id: period.id } });
+      await audit(req, "DELETE", "reglamento_vigencia", period.id, {
+        vigenciaId: req.params.vigenciaId,
+        title: period.title,
+        deletedVersions: period.versions.map(({ fileName }) => fileName)
+      }, tx);
+    }, { isolationLevel: "Serializable" });
+
+    const cleanupResults = await Promise.allSettled(
+      period.versions.map((version) => removeRulePdf(version.filePath))
+    );
+    const failedCleanupCount = cleanupResults.filter((result) => result.status === "rejected").length;
+    if (failedCleanupCount) {
+      console.error(`Se eliminó el reglamento ${period.id}, pero no se pudieron limpiar ${failedCleanupCount} archivo(s) PDF`);
+      return res.json({
+        message: "La regla se eliminó de la base de datos, pero no se pudieron eliminar todos sus archivos PDF del almacenamiento",
+        cleanupWarning: true
+      });
+    }
+    res.json({ message: "Se eliminó la regla, sus versiones PDF, contactos e historial" });
+  } catch (error) {
+    if (error.code === "P2025") return res.status(404).json({ error: "No se encontró el reglamento" });
+    next(error);
+  }
+});
+
 app.patch("/api/reglas/:vigenciaId", requireAdmin, async (req, res, next) => {
   try {
     const period = await findRulePeriod(req.params.vigenciaId);
@@ -735,8 +773,6 @@ app.post("/api/reglas/:vigenciaId/publicar", requireAdmin, async (req, res, next
   try {
     const period = await findRulePeriod(req.params.vigenciaId);
     if (!period) return res.status(404).json({ error: "No se encontró el reglamento" });
-    const locked = ruleModificationError(period);
-    if (locked) throw locked;
     const latestVersion = await prisma.ruleVersion.findFirst({ where: { rulePeriodId: period.id }, orderBy: { version: "desc" } });
     if (!latestVersion) return res.status(409).json({ error: "Cargue el PDF oficial antes de publicar las reglas" });
     const now = new Date();
@@ -747,10 +783,15 @@ app.post("/api/reglas/:vigenciaId/publicar", requireAdmin, async (req, res, next
           user: { role: "ADMINISTRADOR", status: "ACTIVO", deletedAt: null }
         }
       });
-      if (!activeContactCount) {
-        const error = new Error("Asigne al menos un contacto activo con rol Administrador antes de publicar");
+      if (!canPublishRules({ hasPdf: Boolean(latestVersion), activeContactCount })) {
+        const error = new Error(!latestVersion
+          ? "Cargue el PDF oficial antes de publicar las reglas"
+          : "Asigne al menos un contacto activo con rol Administrador antes de publicar");
         error.status = 409;
         throw error;
+      }
+      if (period.publishedAt && latestVersion.publishedAt) {
+        return { status: period.status, publishedAt: period.publishedAt, version: latestVersion.version, alreadyPublished: true };
       }
       const version = await tx.ruleVersion.update({
         where: { id: latestVersion.id },
@@ -765,9 +806,9 @@ app.post("/api/reglas/:vigenciaId/publicar", requireAdmin, async (req, res, next
       await recordRuleChange(tx, period.id, req.user.sub, "PUBLISHED", `Se publicó la versión ${version.version}`, {
         version: version.version, publishedAt: version.publishedAt || now
       });
-      return published;
+      return { status: published.status, publishedAt: published.publishedAt, version: version.version, alreadyPublished: false };
     }, { isolationLevel: "Serializable" });
-    res.json({ status: updated.status, publishedAt: updated.publishedAt, version: latestVersion.version });
+    res.json(updated);
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);

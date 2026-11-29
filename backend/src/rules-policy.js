@@ -26,6 +26,10 @@ export function rulesStatus({ publishedAt, startDate, year }, now = new Date()) 
   return utcDate(now) < utcDate(startDate) ? "PUBLICADA" : "VIGENTE";
 }
 
+export function canPublishRules({ hasPdf, activeContactCount }) {
+  return Boolean(hasPdf) && Number.isInteger(activeContactCount) && activeContactCount > 0;
+}
+
 export function validateRulesMetadata({ title, description }) {
   const cleanTitle = typeof title === "string" ? title.trim() : "";
   const cleanDescription = typeof description === "string" ? description.trim() : "";
