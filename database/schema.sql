@@ -106,6 +106,9 @@ CREATE TABLE "vigencia" (
     "frecuencia_recaudo_dias" INTEGER NOT NULL DEFAULT 30,
     "fecha_inicio" DATE NOT NULL,
     "fecha_ultimo_pago" DATE NOT NULL,
+    "comision_actividades_pct" DECIMAL(5,2) NOT NULL DEFAULT 3,
+    "comision_prestamos_pct" DECIMAL(5,2) NOT NULL DEFAULT 3,
+    "comision_rifas_pct" DECIMAL(5,2) NOT NULL DEFAULT 3,
     "cerrada_en" TIMESTAMPTZ(3),
     "creado_en" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "actualizado_en" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -118,7 +121,10 @@ CREATE TABLE "vigencia" (
     CONSTRAINT "vigencia_fechas_recaudo_anio_check" CHECK (
         EXTRACT(YEAR FROM "fecha_inicio") = "anio"
         AND EXTRACT(YEAR FROM "fecha_ultimo_pago") = "anio"
-    )
+    ),
+    CONSTRAINT "vigencia_comision_actividades_pct_check" CHECK ("comision_actividades_pct" BETWEEN 0 AND 100),
+    CONSTRAINT "vigencia_comision_prestamos_pct_check" CHECK ("comision_prestamos_pct" BETWEEN 0 AND 100),
+    CONSTRAINT "vigencia_comision_rifas_pct_check" CHECK ("comision_rifas_pct" BETWEEN 0 AND 100)
 );
 
 -- CreateTable
@@ -294,6 +300,7 @@ CREATE TABLE "liquidacion" (
     "deudas_descontadas" DECIMAL(14,2) NOT NULL,
     "valor_final" DECIMAL(14,2) NOT NULL,
     "rol_al_cierre" "rol" NOT NULL,
+    "nota_comision" TEXT,
     "creado_en" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "liquidacion_pkey" PRIMARY KEY ("id")
@@ -564,6 +571,7 @@ CREATE TABLE "rifa_mensual" (
   "ganador_id" TEXT,
   "premio" DECIMAL(14,2) NOT NULL DEFAULT 0,
   "comision_administrativa" DECIMAL(14,2) NOT NULL DEFAULT 0,
+  "comision_pct" DECIMAL(5,2) NOT NULL DEFAULT 3 CHECK ("comision_pct" BETWEEN 0 AND 100),
   "finalizado_en" TIMESTAMPTZ(3),
   CONSTRAINT "rifa_mensual_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "rifa_mensual_mes_check" CHECK ("mes" BETWEEN 1 AND 12),

@@ -136,7 +136,7 @@ export default function Liquidations() {
             </TableBody>
           </Table>
         </Card>
-        <Typography variant="body2" sx={{ mt: 1 }}>La comisión administrativa incluye el 3 % anual de actividades e intereses y las comisiones mensuales de rifas ya distribuidas.</Typography>
+        <Alert severity="info" sx={{ mb: 2 }}>{preview.commissionNote}</Alert>
         <Button sx={{ my: 2 }} variant="contained" color="error" disabled={busy || preview.blockers.length > 0} onClick={() => setConfirm(true)}>
           Liquidar y cerrar vigencia
         </Button>
@@ -154,6 +154,7 @@ export default function Liquidations() {
               ? <TableCell key={group.label} align="center" colSpan={columnsInGroup.length}>{group.label}</TableCell>
               : null;
           })}
+          <TableCell rowSpan={2}>Nota de comisión</TableCell>
         </TableRow>
         <TableRow>{historyColumns.map(([key, label]) => <TableCell key={key}>{label}</TableCell>)}</TableRow>
       </TableHead>
@@ -161,12 +162,14 @@ export default function Liquidations() {
         <TableCell>{item.vigencia?.year || "—"}</TableCell>
         {isAdmin && <TableCell>{item.member ? `${item.member.firstName} ${item.member.lastName}` : "—"}</TableCell>}
         {historyColumns.map(([key]) => <TableCell key={key}>{Object.hasOwn(item, key) ? money(item[key]) : "—"}</TableCell>)}
+        <TableCell>{item.commissionNote || "Sin detalle histórico"}</TableCell>
       </TableRow>)}
       {history.items.length > 0 && <TableRow sx={{ "& td": { fontWeight: 700, borderTop: 2 } }}>
         <TableCell colSpan={isAdmin ? 2 : 1}>Total por concepto</TableCell>
         {historyColumns.map(([key]) => <TableCell key={key}>{Object.hasOwn(history.totals || {}, key) ? money(history.totals[key]) : "—"}</TableCell>)}
+        <TableCell />
       </TableRow>}
-      {!history.items.length && <TableRow><TableCell colSpan={historyColumns.length + (isAdmin ? 2 : 1)}>No hay liquidaciones registradas.</TableCell></TableRow>}
+      {!history.items.length && <TableRow><TableCell colSpan={historyColumns.length + (isAdmin ? 3 : 2)}>No hay liquidaciones registradas.</TableCell></TableRow>}
       </TableBody>
     </Table>
       <TablePagination component="div" count={history.total} page={page} rowsPerPage={20} rowsPerPageOptions={[20]} onPageChange={(_, value) => setPage(value)} labelDisplayedRows={({ from, to, count }) => `${from}–${to} de ${count}`} />

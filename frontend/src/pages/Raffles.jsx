@@ -308,8 +308,8 @@ export default function Raffles() {
               <Typography variant="h6">{selectedMonth.finalizedAt ? "Distribución registrada" : "Distribución estimada con los pagos actuales"}</Typography>
               {!selectedMonth.finalizedAt ? (
                 <>
-                  <Typography>Si hay ganador: administradores (3 %): <strong>{currency.format(Number(selectedMonth.projection.adminCommission))}</strong> · Ganador: <strong>{currency.format(Number(selectedMonth.projection.winnerAmount))}</strong></Typography>
-                  <Typography>Si no hay ganador: administradores (3 %): <strong>{currency.format(Number(selectedMonth.projection.adminCommission))}</strong> · Para repartir entre {selectedMonth.projection.eligibleCount} participantes al día: <strong>{currency.format(Number(selectedMonth.projection.noWinnerAmount))}</strong></Typography>
+                  <Typography>Si hay ganador: administradores ({selectedMonth.vigencia.raffleCommissionPercent}%): <strong>{currency.format(Number(selectedMonth.projection.adminCommission))}</strong> · Ganador: <strong>{currency.format(Number(selectedMonth.projection.winnerAmount))}</strong></Typography>
+                  <Typography>Si no hay ganador: administradores ({selectedMonth.vigencia.raffleCommissionPercent}%): <strong>{currency.format(Number(selectedMonth.projection.adminCommission))}</strong> · Para repartir entre {selectedMonth.projection.eligibleCount} participantes al día: <strong>{currency.format(Number(selectedMonth.projection.noWinnerAmount))}</strong></Typography>
                   {selectedMonth.projection.noWinnerShares.length > 0 && (
                     <Typography variant="body2">Reparto estimado: {selectedMonth.projection.noWinnerShares.map((share) => {
                       const member = selectedMonth.entries.find((entry) => entry.memberId === share.memberId)?.member;

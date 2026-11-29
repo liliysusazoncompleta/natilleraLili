@@ -157,6 +157,9 @@ model Vigencia {
   collectionFrequencyDays Int            @default(30) @map("frecuencia_recaudo_dias")
   startDate              DateTime       @map("fecha_inicio") @db.Date
   lastPaymentDate        DateTime       @map("fecha_ultimo_pago") @db.Date
+  activityCommissionPercent Decimal     @default(3) @map("comision_actividades_pct") @db.Decimal(5, 2)
+  loanCommissionPercent     Decimal     @default(3) @map("comision_prestamos_pct") @db.Decimal(5, 2)
+  raffleCommissionPercent   Decimal     @default(3) @map("comision_rifas_pct") @db.Decimal(5, 2)
   closedAt               DateTime?      @map("cerrada_en") @db.Timestamptz(3)
   members                Member[]
   savings                Saving[]
@@ -440,6 +443,7 @@ model RaffleMonth {
   winner          Member?                     @relation("MonthlyRaffleWinner", fields: [winnerMemberId], references: [id], onDelete: Restrict)
   prize           Decimal                     @default(0) @map("premio") @db.Decimal(14, 2)
   adminCommission Decimal                     @default(0) @map("comision_administrativa") @db.Decimal(14, 2)
+  commissionPercent Decimal                   @default(3) @map("comision_pct") @db.Decimal(5, 2)
   finalizedAt     DateTime?                   @map("finalizado_en") @db.Timestamptz(3)
   entries         RaffleMemberPayment[]
   distributions   RaffleProgramDistribution[]
@@ -522,6 +526,7 @@ model Liquidation {
   debtsDiscounted      Decimal  @map("deudas_descontadas") @db.Decimal(14, 2)
   finalAmount          Decimal  @map("valor_final") @db.Decimal(14, 2)
   roleSnapshot         Role     @map("rol_al_cierre")
+  commissionNote       String?  @map("nota_comision")
   createdAt            DateTime @default(now()) @map("creado_en") @db.Timestamptz(3)
 
   @@unique([vigenciaId, memberId])

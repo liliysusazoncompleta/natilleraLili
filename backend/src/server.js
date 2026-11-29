@@ -144,7 +144,7 @@ async function applyFieldPermissions(role, module, items) {
   actividades: ["id", "name", "description", "date", "participantCost", "participants"],
     rifas: ["id", "date", "winningNumber", "winnerId", "winner", "prize", "distributions"],
     deudas: ["id", "loanId", "memberId", "member", "borrowerName", "concept", "principal", "capitalPendiente", "interesesPendientes", "amount", "totalAbonado", "lastPaymentDate", "status", "paymentHistoryMismatch"],
-    liquidaciones: ["id", "vigencia", "savings", "activityGain", "loanGain", "raffleGain", "raffleFeesDiscounted", "finalAmount"]
+    liquidaciones: ["id", "vigencia", "savings", "activityGain", "loanGain", "raffleGain", "raffleFeesDiscounted", "finalAmount", "commissionNote"]
   }[module] || ["id"];
 
   return items.map((item) => Object.fromEntries(
@@ -439,7 +439,10 @@ app.post("/api/vigencias", requirePermission("vigencias", "crear"), requireAdmin
         year,
         collectionFrequencyDays: req.body.collectionFrequencyDays,
         startDate: req.body.startDate,
-        lastPaymentDate: req.body.lastPaymentDate
+        lastPaymentDate: req.body.lastPaymentDate,
+        activityCommissionPercent: req.body.activityCommissionPercent,
+        loanCommissionPercent: req.body.loanCommissionPercent,
+        raffleCommissionPercent: req.body.raffleCommissionPercent
       });
     } catch (error) {
       return res.status(400).json({ error: error.message });
@@ -449,7 +452,10 @@ app.post("/api/vigencias", requirePermission("vigencias", "crear"), requireAdmin
       year: item.year,
       collectionFrequencyDays: item.collectionFrequencyDays,
       startDate: item.startDate,
-      lastPaymentDate: item.lastPaymentDate
+      lastPaymentDate: item.lastPaymentDate,
+      activityCommissionPercent: item.activityCommissionPercent,
+      loanCommissionPercent: item.loanCommissionPercent,
+      raffleCommissionPercent: item.raffleCommissionPercent
     });
     res.status(201).json(item);
   } catch (error) { next(error); }
@@ -466,7 +472,10 @@ app.patch("/api/vigencias/:id", requirePermission("vigencias", "editar"), requir
         year: req.body.year ?? existing.year,
         collectionFrequencyDays: req.body.collectionFrequencyDays ?? existing.collectionFrequencyDays,
         startDate: req.body.startDate ?? existing.startDate,
-        lastPaymentDate: req.body.lastPaymentDate ?? existing.lastPaymentDate
+        lastPaymentDate: req.body.lastPaymentDate ?? existing.lastPaymentDate,
+        activityCommissionPercent: req.body.activityCommissionPercent ?? existing.activityCommissionPercent,
+        loanCommissionPercent: req.body.loanCommissionPercent ?? existing.loanCommissionPercent,
+        raffleCommissionPercent: req.body.raffleCommissionPercent ?? existing.raffleCommissionPercent
       });
     } catch (error) {
       return res.status(400).json({ error: error.message });
@@ -486,7 +495,10 @@ app.patch("/api/vigencias/:id", requirePermission("vigencias", "editar"), requir
       status: item.status,
       collectionFrequencyDays: item.collectionFrequencyDays,
       startDate: item.startDate,
-      lastPaymentDate: item.lastPaymentDate
+      lastPaymentDate: item.lastPaymentDate,
+      activityCommissionPercent: item.activityCommissionPercent,
+      loanCommissionPercent: item.loanCommissionPercent,
+      raffleCommissionPercent: item.raffleCommissionPercent
     });
     res.json(item);
   } catch (error) { next(error); }
@@ -1592,7 +1604,13 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
       where,
       orderBy: [{ program: { vigencia: { year: "desc" } } }, { month: "asc" }],
       include: {
-        program: { include: { vigencia: { select: { id: true, year: true } } } },
+        program: {
+          include: {
+            vigencia: { select: {
+              id: true, year: true, activityCommissionPercent: true, loanCommissionPercent: true, raffleCommissionPercent: true
+            } }
+          }
+        },
         winner: { select: { id: true, firstName: true, lastName: true, raffleNumber: true } },
         entries: {
           where: entryWhere,
@@ -1663,7 +1681,9 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
         winnerMemberId: req.user.role === "SOCIO" ? (isOwnWin ? req.memberId : null) : month.winnerMemberId,
         collectedAmount: req.user.role === "SOCIO" ? undefined : month.collectedAmount,
         adminCommission: req.user.role === "SOCIO" ? undefined : month.adminCommission,
-        projection: req.user.role === "ADMINISTRADOR" && !month.finalizedAt ? projectRaffleDistribution(entries) : undefined,
+        projection: req.user.role === "ADMINISTRADOR" && !month.finalizedAt
+          ? projectRaffleDistribution(entries, month.program.vigencia.raffleCommissionPercent)
+          : undefined,
         entries
       };
     });
@@ -1904,7 +1924,7 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
     const result = await prisma.$transaction(async (tx) => {
       const month = await tx.raffleMonth.findUnique({
         where: { id: req.params.id },
-        include: { program: { select: { vigenciaId: true } } }
+        include: { program: { select: { vigenciaId: true, vigencia: { select: { raffleCommissionPercent: true } } } } }
       });
       if (!month) {
         const error = new Error("No se encontró el sorteo mensual");
@@ -1961,7 +1981,7 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
           orderBy: { id: "asc" }
         })
         : [];
-      if (Number(collectedAmount) > 0 && administrators.length === 0) {
+      if (Number(collectedAmount) > 0 && Number(month.program.vigencia.raffleCommissionPercent) > 0 && administrators.length === 0) {
         const error = new Error("No hay administradores activos para recibir la comisión");
         error.status = 409;
         throw error;
@@ -1970,7 +1990,8 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
         collectedAmount,
         winner: winnerEntry?.member || null,
         members: eligibleEntries.map(({ member }) => member),
-        administrators
+        administrators,
+        commissionPercent: month.program.vigencia.raffleCommissionPercent
       });
       if (payout.distributions.length) {
         await tx.raffleProgramDistribution.createMany({
@@ -1981,6 +2002,7 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
         where: { id: month.id },
         data: {
           collectedAmount,
+          commissionPercent: month.program.vigencia.raffleCommissionPercent,
           winningNumber: winningNumber || winnerEntry?.member.raffleNumber || null,
           winnerMemberId: winnerEntry?.memberId || null,
           prize: payout.prize,

@@ -93,6 +93,18 @@ test("winning raffle gives 97 percent to the winner and splits 3 percent among a
     administrators: [{ id: "admin-1" }, { id: "admin-2" }]
   });
 
+  test("monthly raffle commission uses the percentage configured for the vigencia", () => {
+    const result = calculateRaffleDistribution({
+      collectedAmount: 100,
+      winner: { id: "winner" },
+      members: [],
+      administrators: [{ id: "admin" }],
+      commissionPercent: 7.5
+    });
+    assert.equal(result.adminCommission, "7.50");
+    assert.equal(result.prize, "92.50");
+  });
+
   assert.equal(result.prize, "970.00");
   assert.equal(result.adminCommission, "30.00");
   assert.deepEqual(result.distributions, [

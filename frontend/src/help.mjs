@@ -103,10 +103,10 @@ export const helpGuides = [
     steps: ["Abra Pagos y pulse Nuevo pago.", "Seleccione el préstamo, escriba el valor, la fecha y las observaciones, y guarde.", "El pago cubre primero intereses pendientes y luego capital. Si es necesario, use Editar o Anular en el registro."]
   },
   {
-    id: "vigencia", title: "¿Cómo configuro una vigencia y su recaudo?", keywords: "crear vigencia año periodo frecuencia recaudo 15 30 fecha inicio ultimo pago",
-    category: "Administración", role: "ADMINISTRADOR", module: "vigencias", path: "/vigencias", screen: "Vigencias", example: ["Vigencias", "Nuevo registro", "Frecuencia de recaudo · Fecha de inicio · Fecha del último pago"],
-    steps: ["Abra Vigencias desde el menú y pulse Nuevo registro.", "Indique el año, seleccione recaudo cada 15 o cada 30 días y defina la fecha de inicio y la fecha del último pago.", "Guarde la configuración. Puede usar Modificar para actualizar las fechas o la frecuencia de una vigencia existente.", "Al registrar un ahorro, seleccione socio y vigencia para consultar la fecha de su ahorro más reciente."],
-    note: "Las fechas son una configuración informativa; la aplicación no genera pagos automáticamente. Ambas fechas deben estar dentro del año de la vigencia."
+    id: "vigencia", title: "¿Cómo configuro una vigencia y sus comisiones?", keywords: "crear vigencia año periodo frecuencia recaudo 15 30 fecha inicio ultimo pago comisión actividades préstamos rifas porcentaje",
+    category: "Administración", role: "ADMINISTRADOR", module: "vigencias", path: "/vigencias", screen: "Vigencias", example: ["Vigencias", "Nuevo registro", "Frecuencia · Fechas · Comisión por actividades, préstamos y rifas"],
+    steps: ["Abra Vigencias desde el menú y pulse Nuevo registro.", "Indique el año, frecuencia de recaudo, fechas de la vigencia y porcentaje de comisión para actividades, préstamos y rifas (cada porcentaje puede estar entre 0 y 100).", "Guarde la configuración. Puede usar Modificar para actualizarla; el porcentaje de rifas nuevo se aplica a sorteos futuros, no altera sorteos cerrados.", "Al liquidar, revise la nota con las bases, porcentajes y valores calculados antes de confirmar el cierre."],
+    note: "La comisión de actividades se calcula sobre ingresos brutos de actividades y ventas; la de préstamos, sobre intereses generados que estén disponibles al cierre (recaudados o recuperados con descuentos). Si la comisión calculada supera las ganancias disponibles, la liquidación se bloquea para no descontarla de los ahorros."
   }
 ];
 
