@@ -7,13 +7,31 @@ import { api } from "../api";
 import { useAuthStore } from "../store";
 
 const money = (value) => new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 }).format(Number(value));
-const columns = [
-  ["savings", "Ahorros"], ["activityGain", "Actividades"], ["loanGain", "Intereses de préstamos"],
-  ["raffleGain", "Premios y reparto de rifas"], ["adminCommission", "Comisiones administrativas"],
-  ["raffleFeesDiscounted", "Cuotas de rifa descontadas"], ["loanDebtDiscounted", "Préstamos descontados"],
-  ["outstandingRaffle", "Rifas aún pendientes"], ["outstandingLoan", "Préstamos aún pendientes"],
-  ["outstandingActivity", "Actividades pendientes"], ["outstandingSales", "Ventas pendientes"],
-  ["finalAmount", "Valor a entregar"]
+const previewGroups = [
+  { label: "Ganancias y ahorros", columns: [
+    ["savings", "Ahorros"], ["activityGain", "Ganancia de actividades"], ["loanGain", "Ganancia de préstamos"],
+    ["raffleGain", "Ganancia de rifas"], ["adminCommission", "Comisión administrativa"]
+  ] },
+  { label: "Descuentos aplicados", columns: [
+    ["raffleFeesDiscounted", "Cuotas de rifa descontadas"], ["loanDebtDiscounted", "Préstamos descontados"]
+  ] },
+  { label: "Pendientes por pagar", columns: [
+    ["outstandingRaffle", "Rifas pendientes"], ["outstandingLoan", "Préstamos pendientes"],
+    ["outstandingActivity", "Actividades pendientes"], ["outstandingSales", "Ventas pendientes"]
+  ] },
+  { label: "Neto a entregar", columns: [["finalAmount", "Valor a entregar"]] }
+];
+const previewColumns = previewGroups.flatMap((group) => group.columns);
+
+const historyGroups = [
+  { label: "Ganancias y ahorros", columns: [
+    ["savings", "Ahorros"], ["activityGain", "Ganancia de actividades"], ["loanGain", "Ganancia de préstamos"],
+    ["raffleGain", "Ganancia de rifas"], ["adminCommission", "Comisión administrativa"]
+  ] },
+  { label: "Descuentos aplicados", columns: [
+    ["raffleFeesDiscounted", "Cuotas de rifa descontadas"], ["debtsDiscounted", "Descuentos totales (incluye rifas)"]
+  ] },
+  { label: "Neto a entregar", columns: [["finalAmount", "Valor final"]] }
 ];
 
 export default function Liquidations() {
@@ -73,11 +91,8 @@ export default function Liquidations() {
     } finally { setBusy(false); }
   }
 
-  const historyColumns = [
-    ["savings", "Ahorros"], ["activityGain", "Actividades"], ["loanGain", "Intereses de préstamos"],
-    ["raffleGain", "Rifas"], ["adminCommission", "Comisión administrativa"],
-    ["raffleFeesDiscounted", "Rifas descontadas"], ["debtsDiscounted", "Descuentos totales"], ["finalAmount", "Valor final"]
-  ].filter(([key]) => history.items.some((item) => Object.hasOwn(item, key)));
+  const historyColumns = historyGroups.flatMap((group) => group.columns)
+    .filter(([key]) => Object.hasOwn(history.totals || {}, key) || history.items.some((item) => Object.hasOwn(item, key)));
 
   return <Box>
     <Typography variant="h4" sx={{ mb: 2 }}>Liquidaciones</Typography>
@@ -103,11 +118,22 @@ export default function Liquidations() {
         <Typography variant="h6" sx={{ my: 2 }}>Vista previa de {preview.vigencia.year}</Typography>
         <Card sx={{ overflowX: "auto" }}>
           <Table size="small">
-            <TableHead><TableRow><TableCell>Socio</TableCell>{columns.map(([, label]) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
+            <TableHead>
+              <TableRow>
+                <TableCell rowSpan={2}>Socio</TableCell>
+                {previewGroups.map((group) => <TableCell key={group.label} align="center" colSpan={group.columns.length}>{group.label}</TableCell>)}
+              </TableRow>
+              <TableRow>{previewColumns.map(([key, label]) => <TableCell key={key}>{label}</TableCell>)}</TableRow>
+            </TableHead>
             <TableBody>{preview.items.map((item) => <TableRow key={item.memberId}>
               <TableCell>{item.member.firstName} {item.member.lastName}</TableCell>
-              {columns.map(([key]) => <TableCell key={key}>{money(item[key])}</TableCell>)}
-            </TableRow>)}</TableBody>
+              {previewColumns.map(([key]) => <TableCell key={key}>{money(item[key])}</TableCell>)}
+            </TableRow>)}
+              <TableRow sx={{ "& td": { fontWeight: 700, borderTop: 2 } }}>
+                <TableCell>Total por concepto</TableCell>
+                {previewColumns.map(([key]) => <TableCell key={key}>{money(preview.items.reduce((sum, item) => sum + Number(item[key] || 0), 0))}</TableCell>)}
+              </TableRow>
+            </TableBody>
           </Table>
         </Card>
         <Typography variant="body2" sx={{ mt: 1 }}>La comisión administrativa incluye el 3 % anual de actividades e intereses y las comisiones mensuales de rifas ya distribuidas.</Typography>
@@ -118,12 +144,28 @@ export default function Liquidations() {
     </>}
     <Typography variant="h6" sx={{ mt: 3, mb: 1 }}>Liquidaciones registradas</Typography>
     <Card sx={{ overflowX: "auto" }}><Table size="small">
-      <TableHead><TableRow><TableCell>Vigencia</TableCell>{isAdmin && <TableCell>Socio</TableCell>}{historyColumns.map(([, label]) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
+      <TableHead>
+        <TableRow>
+          <TableCell rowSpan={2}>Vigencia</TableCell>
+          {isAdmin && <TableCell rowSpan={2}>Socio</TableCell>}
+          {historyGroups.map((group) => {
+            const columnsInGroup = group.columns.filter(([key]) => historyColumns.some(([visibleKey]) => key === visibleKey));
+            return columnsInGroup.length
+              ? <TableCell key={group.label} align="center" colSpan={columnsInGroup.length}>{group.label}</TableCell>
+              : null;
+          })}
+        </TableRow>
+        <TableRow>{historyColumns.map(([key, label]) => <TableCell key={key}>{label}</TableCell>)}</TableRow>
+      </TableHead>
       <TableBody>{history.items.map((item) => <TableRow key={item.id}>
         <TableCell>{item.vigencia?.year || "—"}</TableCell>
         {isAdmin && <TableCell>{item.member ? `${item.member.firstName} ${item.member.lastName}` : "—"}</TableCell>}
         {historyColumns.map(([key]) => <TableCell key={key}>{Object.hasOwn(item, key) ? money(item[key]) : "—"}</TableCell>)}
       </TableRow>)}
+      {history.items.length > 0 && <TableRow sx={{ "& td": { fontWeight: 700, borderTop: 2 } }}>
+        <TableCell colSpan={isAdmin ? 2 : 1}>Total por concepto</TableCell>
+        {historyColumns.map(([key]) => <TableCell key={key}>{Object.hasOwn(history.totals || {}, key) ? money(history.totals[key]) : "—"}</TableCell>)}
+      </TableRow>}
       {!history.items.length && <TableRow><TableCell colSpan={historyColumns.length + (isAdmin ? 2 : 1)}>No hay liquidaciones registradas.</TableCell></TableRow>}
       </TableBody>
     </Table>
