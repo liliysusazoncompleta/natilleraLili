@@ -15,7 +15,7 @@ import { readRulePdf, removeRulePdf } from "./rules-files.js";
 import { createRulesPdf, createRulesWord } from "./rules-documents.js";
 import { canPublishRules, modificationWindow, rulesContent, rulesStatus, validateConsultationContact, validateRulesMetadata } from "./rules-policy.js";
 import { canAccessWithoutMember, savePasswordChange, validatePassword, verifyPasswordChange } from "./password.js";
-import { addMonthsClamped, allocatePayment, calculateMonthlyInterest, recalculateLoanLedger, roundMoney, validateLoanTerms } from "./loan-finance.js";
+import { addMonthsClamped, allocatePayment, allocatePaymentByConcept, calculateMonthlyInterest, inferPaymentConcept, recalculateLoanLedger, roundMoney, validateLoanTerms } from "./loan-finance.js";
 import { createLoan, updateLoan } from "./loan-creation.js";
 import { summarizeLoanPayments } from "./debt-summary.js";
 import { loadSettlement, saveSettlement } from "./liquidation.js";
@@ -1540,18 +1540,21 @@ app.post("/api/pagos", requirePermission("pagos", "crear"), requireAdmin, async 
   try {
     const amount = parseActivityAmount(req.body.amount, "El valor del pago");
     const paymentDate = req.body.date ? new Date(req.body.date) : new Date();
+    const concept = req.body.concept;
     if (!req.body.loanId || amount <= 0) return res.status(400).json({ error: "Préstamo y valor de pago válido son obligatorios" });
+    if (!["INTERES", "CAPITAL"].includes(concept)) return res.status(400).json({ error: "Seleccione si el pago corresponde a intereses o capital" });
     if (Number.isNaN(paymentDate.getTime()) || paymentDate > new Date()) return res.status(400).json({ error: "La fecha del pago no es válida" });
     const result = await prisma.$transaction(async (tx) => {
-      const loan = await tx.loan.findUnique({ where: { id: req.body.loanId } });
+      const loan = await tx.loan.findUnique({ where: { id: req.body.loanId }, include: { vigencia: true } });
       if (!loan) return { error: "Préstamo no encontrado", status: 404 };
       if (loan.status !== "ACTIVO") return { error: "El préstamo no está activo", status: 400 };
+      if (loan.vigencia.status !== "ABIERTA") return { error: "Solo se pueden registrar pagos mientras la vigencia del préstamo esté abierta", status: 409 };
       if (utcDay(paymentDate) < utcDay(loan.date)) return { error: "La fecha del pago no puede ser anterior al desembolso", status: 400 };
       const createdPayment = await tx.loanPayment.create({ data: {
         loanId: loan.id,
         amount,
-        principal: 0,
-        interest: 0,
+        principal: concept === "CAPITAL" ? amount : 0,
+        interest: concept === "INTERES" ? amount : 0,
         mora: 0,
         previousBalance: Number(loan.balance),
         newBalance: Number(loan.balance),
@@ -1587,8 +1590,10 @@ app.post("/api/pagos", requirePermission("pagos", "crear"), requireAdmin, async 
         const updated = await tx.loanPayment.update({ where: { id: entry.id }, data });
         if (entry.id === createdPayment.id) payment = updated;
         else if (changed) {
+          const previousConcept = inferPaymentConcept(entry);
           await audit(req, "RECALCULATE", "loan_payment", entry.id, {
             reason: "Recalcular conceptos al registrar un pago",
+            concept: previousConcept,
             previous: {
               interest: String(entry.interest), principal: String(entry.principal),
               previousBalance: String(entry.previousBalance), newBalance: String(entry.newBalance)
@@ -1685,8 +1690,8 @@ app.patch("/api/pagos/:id", requirePermission("pagos", "editar"), requireAdmin, 
       const loan = payment.loan;
       const priorBalance = roundMoney(Number(loan.balance) + Number(payment.principal));
       const priorInterest = roundMoney(Number(loan.pendingInterest) + Number(payment.interest));
-      const allocation = allocatePayment(amount, priorBalance, priorInterest);
-      if (!allocation) return { error: "El pago supera el total adeudado del préstamo", status: 400 };
+      const allocation = allocatePaymentByConcept(amount, priorBalance, priorInterest, inferPaymentConcept(payment));
+      if (!allocation) return { error: "El pago supera el saldo disponible para su concepto", status: 400 };
       const updated = await tx.loanPayment.update({ where: { id: payment.id }, data: {
         amount: allocation.amount, interest: allocation.interest, principal: allocation.principal,
         previousBalance: priorBalance, newBalance: allocation.balance,

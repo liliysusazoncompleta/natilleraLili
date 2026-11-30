@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { allocatePayment, calculateMonthlyInterest, firstInterestDate, recalculateLoanLedger } from "./loan-finance.js";
+import { allocatePayment, allocatePaymentByConcept, calculateMonthlyInterest, firstInterestDate, recalculateLoanLedger } from "./loan-finance.js";
 
 test("primer interés al cumplir los días indicados y siguientes por aniversario", () => {
   const date = new Date("2026-01-25T00:00:00Z");
@@ -75,7 +75,17 @@ test("payments cannot exceed the remaining principal and interest", () => {
   assert.equal(allocatePayment(1_051, 1_000, 50), null);
 });
 
-test("backdated payment is split by concept and interest after it is accrued on remaining capital", () => {
+test("interest and principal payments affect only the selected concept", () => {
+  assert.deepEqual(allocatePaymentByConcept(50, 1_000, 50, "INTERES"), {
+    amount: 50, interest: 50, principal: 0, balance: 1_000, pendingInterest: 0
+  });
+  assert.deepEqual(allocatePaymentByConcept(400, 1_000, 50, "CAPITAL"), {
+    amount: 400, interest: 0, principal: 400, balance: 600, pendingInterest: 50
+  });
+  assert.equal(allocatePaymentByConcept(51, 1_000, 50, "INTERES"), null);
+});
+
+test("backdated interest and capital payments stay assigned to their selected concepts", () => {
   const result = recalculateLoanLedger({
     principal: 1_000_000,
     rate: 5,
@@ -86,18 +96,23 @@ test("backdated payment is split by concept and interest after it is accrued on 
       id: "payment-1",
       date: new Date("2026-11-01T00:00:00.000Z"),
       createdAt: new Date("2026-11-29T12:00:00.000Z"),
-      amount: 450_000
+      amount: 50_000,
+      interest: 50_000,
+      principal: 0
+    }, {
+      id: "payment-2",
+      date: new Date("2026-11-01T00:00:00.000Z"),
+      createdAt: new Date("2026-11-29T12:00:01.000Z"),
+      amount: 400_000,
+      interest: 0,
+      principal: 400_000
     }]
   });
 
-  assert.deepEqual(result.payments, [{
-    id: "payment-1",
-    amount: 450_000,
-    interest: 50_000,
-    principal: 400_000,
-    previousBalance: 1_000_000,
-    newBalance: 600_000
-  }]);
+  assert.deepEqual(result.payments, [
+    { id: "payment-1", amount: 50_000, interest: 50_000, principal: 0, previousBalance: 1_000_000, newBalance: 1_000_000 },
+    { id: "payment-2", amount: 400_000, interest: 0, principal: 400_000, previousBalance: 1_000_000, newBalance: 600_000 }
+  ]);
   assert.equal(result.balance, 600_000);
   assert.equal(result.pendingInterest, 0);
   assert.equal(result.generatedInterest, 50_000);
@@ -115,7 +130,9 @@ test("payment entered before the first interest due date is applied to principal
       id: "payment-1",
       date: new Date("2026-10-29T00:00:00.000Z"),
       createdAt: new Date("2026-11-29T12:00:00.000Z"),
-      amount: 450_000
+      amount: 450_000,
+      interest: 0,
+      principal: 450_000
     }]
   });
 
@@ -135,7 +152,16 @@ test("interest after a backdated payment uses the reduced principal only when du
       id: "payment-1",
       date: new Date("2026-11-01T00:00:00.000Z"),
       createdAt: new Date("2026-11-29T12:00:00.000Z"),
-      amount: 450_000
+      amount: 50_000,
+      interest: 50_000,
+      principal: 0
+    }, {
+      id: "payment-2",
+      date: new Date("2026-11-01T00:00:00.000Z"),
+      createdAt: new Date("2026-11-29T12:00:01.000Z"),
+      amount: 400_000,
+      interest: 0,
+      principal: 400_000
     }]
   });
 
@@ -155,7 +181,9 @@ test("payment cannot include interest that had not matured on its selected date"
       id: "payment-1",
       date: new Date("2026-10-29T00:00:00.000Z"),
       createdAt: new Date("2026-11-29T12:00:00.000Z"),
-      amount: 1_050_000
+      amount: 50_000,
+      interest: 50_000,
+      principal: 0
     }]
-  }), /intereses vencidos disponibles/);
+  }), /los intereses vencidos disponibles/);
 });

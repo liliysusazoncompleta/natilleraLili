@@ -82,6 +82,43 @@ export function allocatePayment(amount, balance, pendingInterest) {
   };
 }
 
+export function inferPaymentConcept(payment) {
+  const interest = roundMoney(Number(payment.interest || 0));
+  const principal = roundMoney(Number(payment.principal || 0));
+  if (interest > 0 && principal > 0) return "AUTO";
+  if (interest > 0) return "INTERES";
+  if (principal > 0) return "CAPITAL";
+  return "AUTO";
+}
+
+export function allocatePaymentByConcept(amount, balance, pendingInterest, concept) {
+  if (concept === "AUTO") return allocatePayment(amount, balance, pendingInterest);
+  const value = roundMoney(Number(amount));
+  const capitalBalance = roundMoney(Number(balance));
+  const interestBalance = roundMoney(Number(pendingInterest));
+  if (concept === "INTERES") {
+    if (value > interestBalance) return null;
+    return {
+      amount: value,
+      interest: value,
+      principal: 0,
+      balance: capitalBalance,
+      pendingInterest: roundMoney(interestBalance - value)
+    };
+  }
+  if (concept === "CAPITAL") {
+    if (value > capitalBalance) return null;
+    return {
+      amount: value,
+      interest: 0,
+      principal: value,
+      balance: roundMoney(capitalBalance - value),
+      pendingInterest: interestBalance
+    };
+  }
+  return null;
+}
+
 export function recalculateLoanLedger({ principal, rate, date, anchorAt, payments, now = new Date() }) {
   const disbursedAt = new Date(date);
   const firstDueAt = new Date(anchorAt);
@@ -121,9 +158,11 @@ export function recalculateLoanLedger({ principal, rate, date, anchorAt, payment
       throw Object.assign(new Error("La fecha del pago debe ser válida, posterior al desembolso y no futura"), { status: 400 });
     }
     accrueThrough(paidAt);
-    const allocation = allocatePayment(payment.amount, balance, pendingInterest);
+    const concept = payment.concept || inferPaymentConcept(payment);
+    const allocation = allocatePaymentByConcept(payment.amount, balance, pendingInterest, concept);
     if (!allocation) {
-      throw Object.assign(new Error(`El pago del ${paidAt.toISOString().slice(0, 10)} supera el capital y los intereses vencidos disponibles`), { status: 409 });
+      const description = concept === "INTERES" ? "los intereses vencidos disponibles" : concept === "CAPITAL" ? "el capital pendiente" : "el capital y los intereses vencidos disponibles";
+      throw Object.assign(new Error(`El pago del ${paidAt.toISOString().slice(0, 10)} supera ${description}`), { status: 409 });
     }
     ledger.push({
       id: payment.id,
