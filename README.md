@@ -344,9 +344,11 @@ Para evitar reescribir la historia financiera, un pago solo se puede editar o an
 | `GET` | `/api/prestamos/resumen` | Indicadores de capital, intereses y estado de la cartera. |
 | `POST` | `/api/prestamos` | Crea un préstamo como administrador. |
 | `GET` | `/api/pagos` | Historial de pagos, incluidos los anulados. |
-| `POST` | `/api/pagos` | Registra un pago y actualiza el préstamo en una transacción. |
+| `POST` | `/api/pagos` | Registra un pago, recalcula el historial cronológico, distribuye el monto entre intereses vencidos y capital, y actualiza el saldo del préstamo en una transacción. |
 | `PATCH` | `/api/pagos/:id` | Edita un movimiento aún no afectado por actividad posterior. |
 | `DELETE` | `/api/pagos/:id` | Anula lógicamente un pago, conserva su historial y revierte sus saldos. |
+
+Al registrar un pago de préstamo se puede indicar una fecha histórica válida (no anterior al desembolso). El sistema recalcula los pagos activos en orden de fecha, asigna cada monto primero a los intereses vencidos hasta ese día y después a capital. Tras cada abono, calcula los períodos posteriores sobre el capital restante; los intereses con fecha de vencimiento futura no se cobran todavía. La tabla de pagos muestra el desglose por concepto.
 | `GET` | `/api/actividades` | Lista actividades y devuelve para cada participante el total abonado y el saldo. |
 | `POST` | `/api/actividades` | Registra actividad y valor individual; opcionalmente registra participantes iniciales. |
 | `PATCH` | `/api/actividades/:id` | Modifica la actividad y recalcula sus ganancias. |
