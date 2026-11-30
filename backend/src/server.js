@@ -19,7 +19,7 @@ import { addMonthsClamped, allocatePayment, calculateMonthlyInterest, roundMoney
 import { createLoan, updateLoan } from "./loan-creation.js";
 import { summarizeLoanPayments } from "./debt-summary.js";
 import { loadSettlement, saveSettlement } from "./liquidation.js";
-import { calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { allocateInitialSalePayment, calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
 import {
@@ -1830,31 +1830,79 @@ app.get("/api/actividades/:id/ventas", requirePermission("actividades", "consult
 app.post("/api/actividades/:id/ventas", requirePermission("actividades", "editar"), requireAdmin, requireActivityProductClient, async (req, res, next) => {
   try {
     if (typeof req.body.memberId !== "string" || !req.body.memberId) return res.status(400).json({ error: "Seleccione el socio comprador" });
-    if (typeof req.body.productId !== "string" || !req.body.productId) return res.status(400).json({ error: "Seleccione un producto de la actividad" });
+    const batchRequest = Array.isArray(req.body.items);
+    const requestedItems = batchRequest
+      ? req.body.items
+      : [{ productId: req.body.productId, quantity: req.body.quantity }];
+    if (!requestedItems.length || requestedItems.length > 100) {
+      return res.status(400).json({ error: "Agregue entre 1 y 100 productos a la venta" });
+    }
+    if (requestedItems.some((item) => !item || typeof item.productId !== "string" || !item.productId)) {
+      return res.status(400).json({ error: "Seleccione un producto para cada artículo de la venta" });
+    }
     const initialPayment = parseActivityAmount(req.body.initialPayment ?? 0, "Abono inicial");
-    const sale = await prisma.$transaction(async (tx) => {
+    const sales = await prisma.$transaction(async (tx) => {
       const activity = await tx.activity.findFirst({ where: { id: req.params.id, deletedAt: null }, include: { vigencia: true } });
       if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
       if (activity.vigencia.status !== "ABIERTA") { const error = new Error("La vigencia no está abierta"); error.status = 409; throw error; }
       const member = await tx.member.findFirst({ where: { id: req.body.memberId, vigenciaId: activity.vigenciaId, status: "ACTIVO", deletedAt: null } });
       if (!member) { const error = new Error("El comprador debe ser un socio activo de la vigencia"); error.status = 400; throw error; }
-      const product = await tx.activityProduct.findFirst({ where: { id: req.body.productId, activityId: activity.id } });
-      if (!product) { const error = new Error("El producto no pertenece a esta actividad"); error.status = 400; throw error; }
-      const quantity = parseSaleQuantity(req.body.quantity, product.unitCost, product.unitPrice);
-      let saleData;
-      try { saleData = snapshotSaleProduct(product, quantity, initialPayment); }
-      catch (error) { if (error instanceof RangeError) error.status = 400; throw error; }
-      const created = await tx.activitySale.create({
-        data: {
-          ...saleData,
-          activityId: activity.id, memberId: member.id,
-          ...(initialPayment > 0 ? { payments: { create: { amount: initialPayment, recordedById: req.user.sub } } } : {})
-        }
-      });
+      const productIds = [...new Set(requestedItems.map((item) => item.productId))];
+      const products = await tx.activityProduct.findMany({ where: { id: { in: productIds }, activityId: activity.id } });
+      if (products.length !== productIds.length) {
+        const error = new Error("Todos los productos deben pertenecer a esta actividad"); error.status = 400; throw error;
+      }
+      const productsById = new Map(products.map((product) => [product.id, product]));
+      let saleLines;
+      try {
+        saleLines = requestedItems.map((item) => {
+          const product = productsById.get(item.productId);
+          const quantity = parseSaleQuantity(item.quantity, product.unitCost, product.unitPrice);
+          const saleData = snapshotSaleProduct(product, quantity, 0);
+          return {
+            productId: product.id,
+            saleData,
+            price: calculateSaleTotals(saleData).price
+          };
+        });
+      } catch (error) {
+        if (error instanceof RangeError) error.status = 400;
+        throw error;
+      }
+      let allocations;
+      try {
+        allocations = allocateInitialSalePayment(saleLines.map((line) => line.price), initialPayment);
+      } catch (error) {
+        if (error instanceof RangeError) error.status = 400;
+        throw error;
+      }
+      const created = [];
+      for (const [index, line] of saleLines.entries()) {
+        const amount = allocations[index];
+        created.push(await tx.activitySale.create({
+          data: {
+            ...line.saleData,
+            activityId: activity.id,
+            memberId: member.id,
+            ...(amount > 0 ? { payments: { create: { amount, recordedById: req.user.sub } } } : {})
+          }
+        }));
+      }
       await recalculateActivityGains(tx, activity);
-      return created;
+      return created.map((sale, index) => ({
+        sale,
+        productId: saleLines[index].productId,
+        initialPayment: allocations[index]
+      }));
     }, { isolationLevel: "Serializable" });
-    await audit(req, "CREATE", "activity_sale", sale.id, { activityId: req.params.id, memberId: req.body.memberId, productId: req.body.productId, quantity: sale.quantity, initialPayment });
+    for (const { sale, productId, initialPayment: allocatedPayment } of sales) {
+      await audit(req, "CREATE", "activity_sale", sale.id, {
+        activityId: req.params.id, memberId: req.body.memberId,
+        productId, quantity: sale.quantity, initialPayment: allocatedPayment
+      });
+    }
+    if (batchRequest) return res.status(201).json({ items: sales.map(({ sale }) => sale) });
+    const [{ sale }] = sales;
     res.status(201).json(sale);
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });

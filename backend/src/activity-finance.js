@@ -84,6 +84,20 @@ export function snapshotSaleProduct(product, quantity, initialPayment) {
   return data;
 }
 
+export function allocateInitialSalePayment(lineAmounts, initialPayment) {
+  const amounts = lineAmounts.map(toCents);
+  const total = amounts.reduce((sum, amount) => sum + amount, 0);
+  let remaining = toCents(initialPayment);
+  if (!Number.isSafeInteger(total) || remaining > total) {
+    throw new RangeError("El abono supera el valor total de la venta");
+  }
+  return amounts.map((amount) => {
+    const allocated = Math.min(amount, remaining);
+    remaining -= allocated;
+    return fromCents(allocated);
+  });
+}
+
 export function saleWithBalance(sale) {
   const totals = calculateSaleTotals(sale);
   return {

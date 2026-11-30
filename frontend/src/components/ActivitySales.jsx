@@ -16,6 +16,7 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
   const [members, setMembers] = useState([]);
   const [products, setProducts] = useState([]);
   const [form, setForm] = useState(emptyForm);
+  const [cart, setCart] = useState([]);
   const [editing, setEditing] = useState(null);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [productForm, setProductForm] = useState(emptyProduct);
@@ -32,6 +33,30 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
   const price = editingSale ? Number(editingSale.unitPrice) : Number(selectedProduct?.unitPrice || 0);
   const quantity = Number(form.quantity);
   const acquired = Number.isSafeInteger(quantity) && quantity > 0 ? quantity * price : 0;
+  const cartTotal = cart.reduce((total, item) => {
+    const product = products.find((entry) => entry.id === item.productId);
+    return total + Number(product?.unitPrice || 0) * item.quantity;
+  }, 0);
+
+  function addProductToCart() {
+    if (!selectedProduct) {
+      setError("Seleccione un producto para agregar a la venta");
+      return;
+    }
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+      setError("La cantidad debe ser un entero positivo");
+      return;
+    }
+    setCart((current) => {
+      const existing = current.find((item) => item.productId === selectedProduct.id);
+      if (!existing) return [...current, { productId: selectedProduct.id, quantity }];
+      return current.map((item) => item.productId === selectedProduct.id
+        ? { ...item, quantity: item.quantity + quantity }
+        : item);
+    });
+    setForm((current) => ({ ...current, productId: "", quantity: "1" }));
+    setError("");
+  }
 
   async function loadSales() {
     const { data } = await api.get(`/actividades/${activity.id}/ventas`);
@@ -72,10 +97,21 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
     setError("");
     setSaving(true);
     try {
-      const payload = { ...form, quantity: Number(form.quantity), initialPayment: Number(form.initialPayment) };
-      if (editing) await api.put(`/actividades/${activity.id}/ventas/${editing}`, payload);
-      else await api.post(`/actividades/${activity.id}/ventas`, payload);
+      if (editing) {
+        await api.put(`/actividades/${activity.id}/ventas/${editing}`, { quantity: Number(form.quantity) });
+      } else {
+        if (!cart.length) {
+          setError("Agregue al menos un producto a la venta");
+          return;
+        }
+        await api.post(`/actividades/${activity.id}/ventas`, {
+          memberId: form.memberId,
+          initialPayment: Number(form.initialPayment),
+          items: cart
+        });
+      }
       setEditing(null);
+      setCart([]);
       setForm(emptyForm());
       await loadSales();
       await onChanged();
@@ -169,6 +205,7 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
 
   function editSale(sale) {
     setEditing(sale.id);
+    setCart([]);
     setForm({ productId: "", quantity: String(sale.quantity), initialPayment: "0", memberId: sale.memberId });
   }
 
@@ -178,7 +215,8 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
       <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
         {error && <Alert severity="error">{error}</Alert>}
         {isAdmin && activity.vigencia?.status === "ABIERTA" && (
-          <Box component="form" onSubmit={saveSale} sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 2 }}>
+          <Box component="form" onSubmit={saveSale} sx={{ display: "grid", gap: 2 }}>
+            <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 2 }}>
             {editing ? <TextField label="Socio comprador" value={name(sales.find((sale) => sale.id === editing)?.member)} disabled /> : <Autocomplete
               options={members}
               value={members.find((member) => member.id === form.memberId) || null}
@@ -196,10 +234,33 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
               renderInput={(params) => <TextField {...params} required label="Producto" />}
             />}
             <TextField required type="number" label="Cantidad" inputProps={{ min: 1, step: 1 }} value={form.quantity} onChange={(event) => setForm({ ...form, quantity: event.target.value })} />
-            <TextField label="Valor adquirido" value={money(acquired)} InputProps={{ readOnly: true }} />
-            {!editing && <TextField required type="number" label="Abono inicial" inputProps={{ min: 0, step: "0.01" }} value={form.initialPayment} onChange={(event) => setForm({ ...form, initialPayment: event.target.value })} />}
-            <Button type="submit" variant="contained" disabled={saving}>{editing ? "Guardar cambios" : "Registrar venta"}</Button>
-            {editing && <Button onClick={() => { setEditing(null); setForm(emptyForm()); }}>Cancelar edición</Button>}
+            <TextField label={editing ? "Valor adquirido" : "Valor de este producto"} value={money(acquired)} InputProps={{ readOnly: true }} />
+            {!editing && <Button type="button" variant="outlined" onClick={addProductToCart}>Agregar producto</Button>}
+            {!editing && <TextField required type="number" label="Abono inicial de la compra" inputProps={{ min: 0, max: cartTotal, step: "0.01" }} value={form.initialPayment} onChange={(event) => setForm({ ...form, initialPayment: event.target.value })} />}
+            <Button type="submit" variant="contained" disabled={saving || (!editing && !cart.length)}>{editing ? "Guardar cambios" : "Registrar venta"}</Button>
+            {editing && <Button type="button" onClick={() => { setEditing(null); setForm(emptyForm()); }}>Cancelar edición</Button>}
+            </Box>
+            {!editing && cart.length > 0 && (
+              <Box sx={{ overflowX: "auto" }}>
+                <Typography variant="subtitle2">Productos de la venta</Typography>
+                <Table size="small">
+                  <TableHead><TableRow><TableCell>Producto</TableCell><TableCell>Cantidad</TableCell><TableCell>Precio unitario</TableCell><TableCell>Total</TableCell><TableCell>Acciones</TableCell></TableRow></TableHead>
+                  <TableBody>{cart.map((item) => {
+                    const product = products.find((entry) => entry.id === item.productId);
+                    return (
+                      <TableRow key={item.productId}>
+                        <TableCell>{product?.name || "Producto"}</TableCell>
+                        <TableCell>{item.quantity}</TableCell>
+                        <TableCell>{money(product?.unitPrice || 0)}</TableCell>
+                        <TableCell>{money(Number(product?.unitPrice || 0) * item.quantity)}</TableCell>
+                        <TableCell><Button size="small" color="error" type="button" onClick={() => setCart((current) => current.filter((entry) => entry.productId !== item.productId))}>Quitar</Button></TableCell>
+                      </TableRow>
+                    );
+                  })}</TableBody>
+                </Table>
+                <Typography align="right" variant="subtitle1">Total de la venta: {money(cartTotal)}</Typography>
+              </Box>
+            )}
           </Box>
         )}
         {isAdmin && activity.vigencia?.status === "ABIERTA" && (
