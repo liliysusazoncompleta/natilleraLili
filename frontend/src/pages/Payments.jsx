@@ -23,7 +23,7 @@ export default function Payments() {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({ loanId: "", amount: "", date: todayDateInputValue(), observations: "" });
   const [saving, setSaving] = useState(false);
-  const [filters, setFilters] = useState({ search: "", status: "", date: "" });
+  const [filters, setFilters] = useState({ search: "", status: "" });
 
   async function load() {
     setLoading(true);
@@ -119,12 +119,11 @@ export default function Payments() {
           { name: "status", label: "Estado", options: [
             { value: "REGISTRADO", label: "Registrado" },
             { value: "ANULADO", label: "Anulado" }
-          ] },
-          { name: "date", label: "Fecha", type: "date" }
+          ] }
         ]}
         value={filters}
         onChange={(name, value) => setFilters((current) => ({ ...current, [name]: value }))}
-        onClear={() => setFilters({ search: "", status: "", date: "" })}
+        onClear={() => setFilters({ search: "", status: "" })}
       />
       {summary && <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 2, mb: 3 }}>
         {cards.map(([label, amount]) => <Card key={label}><CardContent>
@@ -170,6 +169,7 @@ export default function Payments() {
             </TextField>
             <TextField required type="number" label="Valor abonado" inputProps={{ min: "0.01", step: "0.01" }} value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} />
             <TextField required type="date" label="Fecha del pago" InputLabelProps={{ shrink: true }} value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} />
+            {!editing && <Typography variant="caption" color="text.secondary">Al guardar, el sistema calcula los intereses vencidos a la fecha del pago y aplica primero el abono a intereses; el restante reduce el capital. Luego recalcula los intereses futuros sobre el nuevo capital.</Typography>}
             <TextField label="Observaciones" multiline minRows={2} value={form.observations} onChange={(event) => setForm({ ...form, observations: event.target.value })} />
           </DialogContent>
           <DialogActions>

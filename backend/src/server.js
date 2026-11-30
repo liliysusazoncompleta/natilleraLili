@@ -15,7 +15,7 @@ import { readRulePdf, removeRulePdf } from "./rules-files.js";
 import { createRulesPdf, createRulesWord } from "./rules-documents.js";
 import { canPublishRules, modificationWindow, rulesContent, rulesStatus, validateConsultationContact, validateRulesMetadata } from "./rules-policy.js";
 import { canAccessWithoutMember, savePasswordChange, validatePassword, verifyPasswordChange } from "./password.js";
-import { addMonthsClamped, allocatePayment, calculateMonthlyInterest, roundMoney, validateLoanTerms } from "./loan-finance.js";
+import { addMonthsClamped, allocatePayment, calculateMonthlyInterest, recalculateLoanLedger, roundMoney, validateLoanTerms } from "./loan-finance.js";
 import { createLoan, updateLoan } from "./loan-creation.js";
 import { summarizeLoanPayments } from "./debt-summary.js";
 import { loadSettlement, saveSettlement } from "./liquidation.js";
@@ -1538,44 +1538,86 @@ app.get("/api/prestamos/resumen", requirePermission("prestamos", "consultar"), a
 
 app.post("/api/pagos", requirePermission("pagos", "crear"), requireAdmin, async (req, res, next) => {
   try {
-    await accrueLoanInterest();
-    const amount = Number(req.body.amount);
+    const amount = parseActivityAmount(req.body.amount, "El valor del pago");
     const paymentDate = req.body.date ? new Date(req.body.date) : new Date();
-    if (!req.body.loanId || !Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: "Préstamo y valor de pago válido son obligatorios" });
+    if (!req.body.loanId || amount <= 0) return res.status(400).json({ error: "Préstamo y valor de pago válido son obligatorios" });
     if (Number.isNaN(paymentDate.getTime()) || paymentDate > new Date()) return res.status(400).json({ error: "La fecha del pago no es válida" });
     const result = await prisma.$transaction(async (tx) => {
       const loan = await tx.loan.findUnique({ where: { id: req.body.loanId } });
       if (!loan) return { error: "Préstamo no encontrado", status: 404 };
       if (loan.status !== "ACTIVO") return { error: "El préstamo no está activo", status: 400 };
       if (utcDay(paymentDate) < utcDay(loan.date)) return { error: "La fecha del pago no puede ser anterior al desembolso", status: 400 };
-      if (utcDay(paymentDate) < utcDay(loan.lastInterestAt)) return { error: "La fecha del pago no puede ser anterior al último cálculo de intereses", status: 400 };
-      const balanceBefore = roundMoney(Number(loan.balance));
-      const allocation = allocatePayment(amount, balanceBefore, loan.pendingInterest);
-      if (!allocation) return { error: "El pago supera el total adeudado del préstamo", status: 400 };
-      const payment = await tx.loanPayment.create({ data: {
+      const createdPayment = await tx.loanPayment.create({ data: {
         loanId: loan.id,
-        amount: allocation.amount,
-        principal: allocation.principal,
-        interest: allocation.interest,
+        amount,
+        principal: 0,
+        interest: 0,
         mora: 0,
-        previousBalance: balanceBefore,
-        newBalance: allocation.balance,
+        previousBalance: Number(loan.balance),
+        newBalance: Number(loan.balance),
         observations: req.body.observations || null,
         recordedBy: req.user.sub,
         date: paymentDate
       } });
+      const activePayments = await tx.loanPayment.findMany({
+        where: { loanId: loan.id, annulledAt: null },
+        orderBy: [{ date: "asc" }, { createdAt: "asc" }, { id: "asc" }]
+      });
+      const ledger = recalculateLoanLedger({
+        principal: loan.principal,
+        rate: loan.rate,
+        date: loan.date,
+        anchorAt: loan.interestAnchorAt,
+        payments: activePayments,
+        now: new Date()
+      });
+      const calculatedPayments = new Map(ledger.payments.map((entry) => [entry.id, entry]));
+      let payment;
+      for (const entry of activePayments) {
+        const calculated = calculatedPayments.get(entry.id);
+        const data = {
+          amount: calculated.amount,
+          interest: calculated.interest,
+          principal: calculated.principal,
+          previousBalance: calculated.previousBalance,
+          newBalance: calculated.newBalance
+        };
+        const changed = ["interest", "principal", "previousBalance", "newBalance"]
+          .some((key) => Number(entry[key]) !== data[key]);
+        const updated = await tx.loanPayment.update({ where: { id: entry.id }, data });
+        if (entry.id === createdPayment.id) payment = updated;
+        else if (changed) {
+          await audit(req, "RECALCULATE", "loan_payment", entry.id, {
+            reason: "Recalcular conceptos al registrar un pago",
+            previous: {
+              interest: String(entry.interest), principal: String(entry.principal),
+              previousBalance: String(entry.previousBalance), newBalance: String(entry.newBalance)
+            },
+            calculated: data
+          }, tx);
+        }
+      }
       await tx.loan.update({ where: { id: loan.id }, data: {
-        balance: allocation.balance,
-        pendingInterest: allocation.pendingInterest,
-        status: allocation.balance === 0 && allocation.pendingInterest === 0 ? "FINALIZADO" : "ACTIVO"
+        balance: ledger.balance,
+        pendingInterest: ledger.pendingInterest,
+        generatedInterest: ledger.generatedInterest,
+        lastInterestAt: ledger.lastInterestAt,
+        status: ledger.status
       } });
       return { payment };
     }, { isolationLevel: "Serializable" });
     if (result.error) return res.status(result.status).json({ error: result.error });
     const { payment } = result;
-    await audit(req, "CREATE", "loan_payment", payment.id, { loanId: payment.loanId, amount, interest: payment.interest, principal: payment.principal });
+    await audit(req, "CREATE", "loan_payment", payment.id, {
+      loanId: payment.loanId, amount: String(payment.amount),
+      interest: String(payment.interest), principal: String(payment.principal),
+      previousBalance: String(payment.previousBalance), newBalance: String(payment.newBalance)
+    });
     res.status(201).json(payment);
-  } catch (error) { next(error); }
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
 });
 
 app.get("/api/pagos", requirePermission("pagos", "consultar"), async (req, res, next) => {
