@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { allocateInitialSalePayment, calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
 
 test("activity gains are restricted to participants and allocated by their savings", () => {
   const gains = calculateActivityGains({
@@ -131,4 +131,12 @@ test("sale snapshots catalog values, preserves prior prices and rejects excess p
   assert.deepEqual(sale, { product: "Rifa", quantity: 3, unitCost: "2.00", unitPrice: "5.00" });
   assert.deepEqual(calculateSaleTotals(sale), { cost: 6, price: 15 });
   assert.throws(() => snapshotSaleProduct(product, 1, 10), /abono supera/);
+});
+
+test("initial sale payment is allocated across product lines in order", () => {
+  assert.deepEqual(allocateInitialSalePayment([30, 50, 20], 65), [30, 35, 0]);
+});
+
+test("initial sale payment cannot exceed the combined product total", () => {
+  assert.throws(() => allocateInitialSalePayment([30, 50], 80.01), /supera el valor total/);
 });
