@@ -87,7 +87,7 @@ export const helpGuides = [
   {
     id: "ventas", title: "¿Cómo registro productos y ventas de una actividad?", keywords: "venta producto costo precio cantidad compra actividad abono catalogo",
     category: "Actividades", role: "ADMINISTRADOR", module: "actividades", path: "/actividades", screen: "Ventas de la actividad", example: ["Ventas", "Administrar productos", "Socio · Productos · Cantidades · Abono inicial"],
-    steps: ["En Actividades, abra Ventas de la actividad y después Administrar productos.", "Registre cada producto, su costo y precio de venta.", "Regrese a Ventas, seleccione el socio y agregue cada producto con su cantidad. Revise el total de la compra e indique el abono inicial, que se distribuirá entre sus productos.", "Registre abonos posteriores desde Ventas y use Editar o Eliminar junto a cada abono mientras la vigencia esté abierta; consulte los saldos en Deudas."],
+    steps: ["En Actividades, abra Ventas de la actividad y después Administrar productos.", "Registre cada producto, su costo y precio unitario sugerido.", "Regrese a Ventas, seleccione el socio y agregue cada producto con su cantidad. Puede ajustar el valor unitario antes de agregarlo. Revise el total de la compra e indique el abono inicial, que se distribuirá entre sus productos.", "Registre abonos posteriores desde Ventas y use Editar o Eliminar junto a cada abono mientras la vigencia esté abierta; consulte los saldos en Deudas."],
     note: "Un comprador no necesita ser participante. Los cambios de precio no alteran ventas anteriores."
   },
   {

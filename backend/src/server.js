@@ -1857,8 +1857,9 @@ app.post("/api/actividades/:id/ventas", requirePermission("actividades", "editar
       try {
         saleLines = requestedItems.map((item) => {
           const product = productsById.get(item.productId);
-          const quantity = parseSaleQuantity(item.quantity, product.unitCost, product.unitPrice);
-          const saleData = snapshotSaleProduct(product, quantity, 0);
+          const unitPrice = parseActivityAmount(item.unitPrice ?? product.unitPrice, "Valor unitario del producto");
+          const quantity = parseSaleQuantity(item.quantity, product.unitCost, unitPrice);
+          const saleData = snapshotSaleProduct(product, quantity, 0, unitPrice);
           return {
             productId: product.id,
             saleData,

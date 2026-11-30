@@ -30,13 +30,10 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
   const selectedProduct = products.find((product) => product.id === form.productId);
   const editingSale = sales.find((sale) => sale.id === editing);
   const activePaymentTarget = sales.find((sale) => sale.id === paymentTarget?.id) || paymentTarget;
-  const price = editingSale ? Number(editingSale.unitPrice) : Number(selectedProduct?.unitPrice || 0);
+  const price = editingSale ? Number(editingSale.unitPrice) : Number(form.unitPrice || 0);
   const quantity = Number(form.quantity);
   const acquired = Number.isSafeInteger(quantity) && quantity > 0 ? quantity * price : 0;
-  const cartTotal = cart.reduce((total, item) => {
-    const product = products.find((entry) => entry.id === item.productId);
-    return total + Number(product?.unitPrice || 0) * item.quantity;
-  }, 0);
+  const cartTotal = cart.reduce((total, item) => total + item.unitPrice * item.quantity, 0);
 
   function addProductToCart() {
     if (!selectedProduct) {
@@ -47,14 +44,17 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
       setError("La cantidad debe ser un entero positivo");
       return;
     }
+    if (form.unitPrice.trim() === "" || !Number.isFinite(Number(form.unitPrice)) || Number(form.unitPrice) < 0) {
+      setError("Ingrese un valor unitario válido para el producto");
+      return;
+    }
     setCart((current) => {
-      const existing = current.find((item) => item.productId === selectedProduct.id);
-      if (!existing) return [...current, { productId: selectedProduct.id, quantity }];
-      return current.map((item) => item.productId === selectedProduct.id
-        ? { ...item, quantity: item.quantity + quantity }
-        : item);
+      const unitPrice = Number(form.unitPrice);
+      const existing = current.find((item) => item.productId === selectedProduct.id && item.unitPrice === unitPrice);
+      if (!existing) return [...current, { lineId: crypto.randomUUID(), productId: selectedProduct.id, quantity, unitPrice }];
+      return current.map((item) => item === existing ? { ...item, quantity: item.quantity + quantity } : item);
     });
-    setForm((current) => ({ ...current, productId: "", quantity: "1" }));
+    setForm((current) => ({ ...current, productId: "", quantity: "1", unitPrice: "" }));
     setError("");
   }
 
@@ -107,7 +107,7 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
         await api.post(`/actividades/${activity.id}/ventas`, {
           memberId: form.memberId,
           initialPayment: Number(form.initialPayment),
-          items: cart
+          items: cart.map(({ productId, quantity, unitPrice }) => ({ productId, quantity, unitPrice }))
         });
       }
       setEditing(null);
@@ -228,13 +228,22 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
             {editing ? <TextField label="Producto" value={editingSale?.product || ""} disabled /> : <Autocomplete
               options={products}
               value={selectedProduct || null}
-              onChange={(_event, product) => setForm((current) => ({ ...current, productId: product?.id || "" }))}
+              onChange={(_event, product) => setForm((current) => ({
+                ...current,
+                productId: product?.id || "",
+                unitPrice: product ? String(product.unitPrice) : ""
+              }))}
               getOptionLabel={(product) => `${product.name} — ${money(product.unitPrice)}`}
               isOptionEqualToValue={(option, value) => option.id === value.id}
               renderInput={(params) => <TextField {...params} required label="Producto" />}
             />}
             <TextField required type="number" label="Cantidad" inputProps={{ min: 1, step: 1 }} value={form.quantity} onChange={(event) => setForm({ ...form, quantity: event.target.value })} />
-            <TextField label={editing ? "Valor adquirido" : "Valor de este producto"} value={money(acquired)} InputProps={{ readOnly: true }} />
+            {editing
+              ? <TextField label="Valor adquirido" value={money(acquired)} InputProps={{ readOnly: true }} />
+              : <>
+                  <TextField required type="number" label="Valor unitario del producto" inputProps={{ min: 0, step: "0.01" }} value={form.unitPrice} onChange={(event) => setForm((current) => ({ ...current, unitPrice: event.target.value }))} />
+                  <TextField label="Total de este producto" value={money(acquired)} InputProps={{ readOnly: true }} />
+                </>}
             {!editing && <Button type="button" variant="outlined" onClick={addProductToCart}>Agregar producto</Button>}
             {!editing && <TextField required type="number" label="Abono inicial de la compra" inputProps={{ min: 0, max: cartTotal, step: "0.01" }} value={form.initialPayment} onChange={(event) => setForm({ ...form, initialPayment: event.target.value })} />}
             <Button type="submit" variant="contained" disabled={saving || (!editing && !cart.length)}>{editing ? "Guardar cambios" : "Registrar venta"}</Button>
@@ -248,12 +257,12 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
                   <TableBody>{cart.map((item) => {
                     const product = products.find((entry) => entry.id === item.productId);
                     return (
-                      <TableRow key={item.productId}>
+                      <TableRow key={item.lineId}>
                         <TableCell>{product?.name || "Producto"}</TableCell>
                         <TableCell>{item.quantity}</TableCell>
-                        <TableCell>{money(product?.unitPrice || 0)}</TableCell>
-                        <TableCell>{money(Number(product?.unitPrice || 0) * item.quantity)}</TableCell>
-                        <TableCell><Button size="small" color="error" type="button" onClick={() => setCart((current) => current.filter((entry) => entry.productId !== item.productId))}>Quitar</Button></TableCell>
+                        <TableCell>{money(item.unitPrice)}</TableCell>
+                        <TableCell>{money(item.unitPrice * item.quantity)}</TableCell>
+                        <TableCell><Button size="small" color="error" type="button" onClick={() => setCart((current) => current.filter((entry) => entry.lineId !== item.lineId))}>Quitar</Button></TableCell>
                       </TableRow>
                     );
                   })}</TableBody>

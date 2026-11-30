@@ -76,8 +76,8 @@ export function calculateSaleTotals({ quantity, unitCost, unitPrice }) {
   return { cost: fromCents(cost), price: fromCents(price) };
 }
 
-export function snapshotSaleProduct(product, quantity, initialPayment) {
-  const data = { product: product.name, quantity, unitCost: product.unitCost, unitPrice: product.unitPrice };
+export function snapshotSaleProduct(product, quantity, initialPayment, unitPrice = product.unitPrice) {
+  const data = { product: product.name, quantity, unitCost: product.unitCost, unitPrice };
   if (toCents(initialPayment) > toCents(calculateSaleTotals(data).price)) {
     throw new RangeError("El abono supera el valor de la venta");
   }
