@@ -320,7 +320,9 @@ Para registrar nuevos préstamos la API requiere `type` (`SOCIO` o `PARTICULAR`)
 
 Los intereses se acumulan por periodos mensuales desde la fecha de cálculo del préstamo y exclusivamente sobre el capital pendiente. La tarea diaria del backend registra los periodos vencidos; las consultas y operaciones de cartera también actualizan los intereses que ya vencieron. Al llegar a capital cero no se generan intereses adicionales.
 
-Cada pago se aplica primero a los intereses acumulados y luego al capital. No se permite pagar más que el saldo total adeudado. Se conserva el valor abonado, los valores aplicados a intereses y capital, el saldo anterior y nuevo, la fecha, las observaciones y el usuario administrador que registró el pago. Los pagos anulados permanecen en el historial y no cuentan en los indicadores.
+El administrador selecciona si cada pago se aplica a intereses vencidos o a capital; los conceptos no se compensan automáticamente entre sí. No se permite pagar más que el saldo disponible para el concepto seleccionado. Se conserva el valor abonado, el valor aplicado, el saldo anterior y nuevo, la fecha, las observaciones y el usuario administrador que registró el pago. Los pagos anulados permanecen en el historial y no cuentan en los indicadores.
+
+La fecha del pago puede ser cualquier día desde el desembolso hasta hoy, inclusive, mientras la vigencia del préstamo esté abierta. El sistema reconstruye los pagos activos en orden cronológico y calcula los intereses vencidos a la fecha indicada; los períodos posteriores se causan sobre el capital restante y los intereses aún no vencidos no se cobran.
 
 Para evitar reescribir la historia financiera, un pago solo se puede editar o anular mientras no existan pagos posteriores ni periodos de interés posteriores; la API devuelve un conflicto con el motivo si el movimiento ya tiene actividad posterior.
 
@@ -344,11 +346,9 @@ Para evitar reescribir la historia financiera, un pago solo se puede editar o an
 | `GET` | `/api/prestamos/resumen` | Indicadores de capital, intereses y estado de la cartera. |
 | `POST` | `/api/prestamos` | Crea un préstamo como administrador. |
 | `GET` | `/api/pagos` | Historial de pagos, incluidos los anulados. |
-| `POST` | `/api/pagos` | Registra un pago, recalcula el historial cronológico, distribuye el monto entre intereses vencidos y capital, y actualiza el saldo del préstamo en una transacción. |
+| `POST` | `/api/pagos` | Registra el concepto elegido (intereses vencidos o capital), recalcula el historial cronológico y actualiza el saldo del préstamo en una transacción. |
 | `PATCH` | `/api/pagos/:id` | Edita un movimiento aún no afectado por actividad posterior. |
 | `DELETE` | `/api/pagos/:id` | Anula lógicamente un pago, conserva su historial y revierte sus saldos. |
-
-Al registrar un pago de préstamo se puede indicar una fecha histórica válida (no anterior al desembolso). El sistema recalcula los pagos activos en orden de fecha, asigna cada monto primero a los intereses vencidos hasta ese día y después a capital. Tras cada abono, calcula los períodos posteriores sobre el capital restante; los intereses con fecha de vencimiento futura no se cobran todavía. La tabla de pagos muestra el desglose por concepto.
 | `GET` | `/api/actividades` | Lista actividades y devuelve para cada participante el total abonado y el saldo. |
 | `POST` | `/api/actividades` | Registra actividad y valor individual; opcionalmente registra participantes iniciales. |
 | `PATCH` | `/api/actividades/:id` | Modifica la actividad y recalcula sus ganancias. |

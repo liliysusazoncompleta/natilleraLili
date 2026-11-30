@@ -21,7 +21,7 @@ export default function Payments() {
   const [error, setError] = useState("");
   const [dialog, setDialog] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [form, setForm] = useState({ loanId: "", amount: "", date: todayDateInputValue(), observations: "" });
+  const [form, setForm] = useState({ loanId: "", amount: "", concept: "", date: todayDateInputValue(), observations: "" });
   const [saving, setSaving] = useState(false);
   const [filters, setFilters] = useState({ search: "", status: "" });
 
@@ -38,7 +38,9 @@ export default function Payments() {
       ];
       const [paymentsResponse, loansResponse, summaryResponse] = await Promise.all(requests);
       setPayments(paymentsResponse.data.items || []);
-      setLoans((loansResponse.data.items || []).filter((loan) => loan.status === "ACTIVO"));
+      setLoans((loansResponse.data.items || []).filter((loan) =>
+        loan.status === "ACTIVO" && loan.vigencia?.status === "ABIERTA"
+      ));
       setSummary(summaryResponse.data);
     } catch (err) {
       setError(err.response?.data?.error || "No fue posible cargar la información de pagos");
@@ -54,7 +56,7 @@ export default function Payments() {
 
   function openCreate() {
     setEditing(null);
-    setForm({ loanId: "", amount: "", date: todayDateInputValue(), observations: "" });
+    setForm({ loanId: "", amount: "", concept: "", date: todayDateInputValue(), observations: "" });
     setDialog(true);
   }
 
@@ -63,6 +65,7 @@ export default function Payments() {
     setForm({
       loanId: payment.loanId,
       amount: String(payment.amount),
+      concept: Number(payment.interest) > 0 && Number(payment.principal) === 0 ? "INTERES" : "CAPITAL",
       date: new Date(payment.date).toISOString().slice(0, 10),
       observations: payment.observations || ""
     });
@@ -167,9 +170,19 @@ export default function Payments() {
               {loans.filter((loan) => loan.id !== editing?.loanId).map((loan) => <MenuItem key={loan.id} value={loan.id}>{loan.borrowerName} — saldo {money(loan.balance)} + intereses {money(loan.pendingInterest)}</MenuItem>)}
               {editing && <MenuItem key={editing.loanId} value={editing.loanId}>{editing.loan?.borrowerName}</MenuItem>}
             </TextField>
+            {!editing && (
+              <TextField select required label="Concepto del pago" value={form.concept} onChange={(event) => setForm({ ...form, concept: event.target.value })}>
+                <MenuItem value="INTERES">Pago a intereses vencidos</MenuItem>
+                <MenuItem value="CAPITAL">Pago a capital</MenuItem>
+              </TextField>
+            )}
             <TextField required type="number" label="Valor abonado" inputProps={{ min: "0.01", step: "0.01" }} value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} />
             <TextField required type="date" label="Fecha del pago" InputLabelProps={{ shrink: true }} value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} />
-            {!editing && <Typography variant="caption" color="text.secondary">Al guardar, el sistema calcula los intereses vencidos a la fecha del pago y aplica primero el abono a intereses; el restante reduce el capital. Luego recalcula los intereses futuros sobre el nuevo capital.</Typography>}
+            {!editing && <Typography variant="caption" color="text.secondary">{form.concept === "INTERES"
+              ? "El valor se abonará únicamente a los intereses que ya estén vencidos en la fecha del pago."
+              : form.concept === "CAPITAL"
+                ? "El valor se abonará únicamente al capital pendiente. Los intereses se mantienen separados."
+                : "Seleccione un concepto. La fecha debe ser igual o posterior al desembolso y no puede ser futura."}</Typography>}
             <TextField label="Observaciones" multiline minRows={2} value={form.observations} onChange={(event) => setForm({ ...form, observations: event.target.value })} />
           </DialogContent>
           <DialogActions>
