@@ -1339,7 +1339,7 @@ app.get("/api/ahorros", requirePermission("ahorros", "consultar"), async (req, r
       if (!req.memberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
       where.memberId = req.memberId;
     }
-    if (req.query.memberId) where.memberId = req.query.memberId;
+    if (req.query.memberId && req.user.role !== "SOCIO") where.memberId = req.query.memberId;
     if (req.query.vigenciaId) where.vigenciaId = req.query.vigenciaId;
     if (req.query.search) where.OR = [
       { observation: { contains: req.query.search, mode: "insensitive" } },
