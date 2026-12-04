@@ -86,6 +86,7 @@ export default function Dashboard() {
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Intereses generados" value={data.interesesGenerados} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Intereses recaudados" value={data.interesesRecaudados} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Intereses pendientes" value={data.interesesPendientes} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Deudas pendientes" value={data.deudasPendientes} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Préstamos activos" value={data.prestamosActivos} currency={false} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Préstamos finalizados" value={data.prestamosFinalizados} currency={false} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Socios activos" value={data.sociosActivos} currency={false} /></Grid>

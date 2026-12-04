@@ -8,6 +8,8 @@ import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import cron from "node-cron";
 import swaggerUi from "swagger-ui-express";
+import PDFDocument from "pdfkit";
+import * as XLSX from "xlsx";
 import { PrismaClient } from "@prisma/client";
 import { createAppConfig } from "./config.js";
 import { getAppContact } from "./app-contact.js";
@@ -47,7 +49,7 @@ app.use("/api", rateLimit({ windowMs: 15 * 60 * 1000, limit: 300 }));
 
 const openapi = {
   openapi: "3.0.3",
-  info: { title: "La Natillera de Lili API", version: "1.0.0" },
+  info: { title: "Ahorro Navideño API", version: "1.0.0" },
   servers: [{ url: "/api" }],
   components: {
     securitySchemes: { bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "JWT" } },
@@ -305,7 +307,7 @@ function parseActivityPaymentDate(value, label) {
   return date;
 }
 
-app.get("/api/health", (_req, res) => res.json({ status: "ok", service: "La Natillera de Lili" }));
+app.get("/api/health", (_req, res) => res.json({ status: "ok", service: "Ahorro Navideño" }));
 app.get("/api/app-contact", (_req, res, next) => {
   try {
     res.json(getAppContact());
@@ -3562,6 +3564,128 @@ app.get("/api/reportes", requirePermission("reportes", "consultar"), async (req,
   res.json({ items: search ? items.filter((item) => item.name.toLocaleLowerCase("es").includes(search) || item.id.includes(search)) : items });
 });
 
+app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), async (req, res, next) => {
+  try {
+    const reportId = req.params.id;
+    const format = String(req.query.format || "pdf").toLowerCase();
+    if (!["pdf", "excel", "xlsx"].includes(format)) return res.status(400).json({ error: "Formato de reporte no válido" });
+    if (!["balance", "state", "gains", "portfolio", "personal", "liquidation"].includes(reportId)) {
+      return res.status(404).json({ error: "Reporte no encontrado" });
+    }
+    if (req.user.role === "SOCIO" && ["balance", "state", "gains", "portfolio"].includes(reportId)) {
+      return res.status(403).json({ error: "No tiene permiso para descargar este reporte" });
+    }
+
+    const vigenciaId = req.query.vigenciaId || undefined;
+    const baseMemberId = req.user.role === "SOCIO" ? req.memberId : req.query.memberId || undefined;
+    const vigenciaWhere = vigenciaId ? { vigenciaId } : {};
+    let title = "Reporte financiero";
+    let columns = [];
+    let rows = [];
+
+    if (reportId === "portfolio") {
+      title = "Cartera de préstamos";
+      columns = ["Socio / prestatario", "Préstamo", "Capital prestado", "Capital pendiente", "Intereses pendientes", "Estado"];
+      const loans = await prisma.loan.findMany({
+        where: { deletedAt: null, ...vigenciaWhere },
+        include: { member: true },
+        orderBy: { date: "desc" }
+      });
+      rows = loans.map((loan) => [
+        loan.member ? `${loan.member.firstName} ${loan.member.lastName}` : loan.borrowerName,
+        loan.borrowerName,
+        Number(loan.principal),
+        Number(loan.balance),
+        Number(loan.pendingInterest),
+        loan.status
+      ]);
+    } else if (reportId === "personal") {
+      if (!baseMemberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
+      title = "Mis reportes personales";
+      columns = ["Concepto", "Valor"];
+      const [savings, loans, sales] = await Promise.all([
+        prisma.saving.aggregate({ where: { memberId: baseMemberId, deletedAt: null, ...vigenciaWhere }, _sum: { amount: true } }),
+        prisma.loan.aggregate({ where: { memberId: baseMemberId, deletedAt: null, ...vigenciaWhere }, _sum: { principal: true, balance: true, pendingInterest: true } }),
+        prisma.activitySale.findMany({ where: { memberId: baseMemberId, activity: { deletedAt: null, ...vigenciaWhere } }, include: { payments: { select: { amount: true } } } })
+      ]);
+      const raffleFees = await prisma.raffleMemberPayment.findMany({
+        where: { memberId: baseMemberId, paidAt: null, raffleMonth: vigenciaId ? { program: { vigenciaId } } : {} },
+        select: { amount: true, discountedAmount: true, annulledAt: true }
+      });
+      const salesDebt = sales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0);
+      const raffleDebt = raffleFees.reduce((sum, fee) => fee.annulledAt ? sum : sum + Math.max(0, Number(fee.amount) - Number(fee.discountedAmount)), 0);
+      rows = [
+        ["Ahorro acumulado", Number(savings._sum.amount || 0)],
+        ["Capital prestado", Number(loans._sum.principal || 0)],
+        ["Capital pendiente", Number(loans._sum.balance || 0)],
+        ["Intereses pendientes", Number(loans._sum.pendingInterest || 0)],
+        ["Ventas pendientes", roundMoney(salesDebt)],
+        ["Cuotas de rifa pendientes", roundMoney(raffleDebt)],
+        ["Total de deudas", roundMoney(Number(loans._sum.balance || 0) + Number(loans._sum.pendingInterest || 0) + salesDebt + raffleDebt)]
+      ];
+    } else if (reportId === "liquidation") {
+      title = "Liquidación anual";
+      columns = ["Socio", "Ahorros", "Ganancia actividades", "Ganancia préstamos", "Ganancia rifas", "Descuentos rifa", "Valor final"];
+      const liquidations = await prisma.liquidation.findMany({
+        where: { ...(vigenciaId ? { vigenciaId } : {}), ...(baseMemberId ? { memberId: baseMemberId } : {}) },
+        include: { member: true },
+        orderBy: { createdAt: "desc" }
+      });
+      rows = liquidations.map((liquidation) => [
+        liquidation.member ? `${liquidation.member.firstName} ${liquidation.member.lastName}` : "—",
+        Number(liquidation.savings),
+        Number(liquidation.activityGain),
+        Number(liquidation.loanGain),
+        Number(liquidation.raffleGain),
+        Number(liquidation.raffleFeesDiscounted),
+        Number(liquidation.finalAmount)
+      ]);
+    } else {
+      title = reportId === "balance" ? "Balance general" : reportId === "state" ? "Estado financiero" : "Ganancias por vigencia";
+      columns = ["Concepto", "Valor"];
+      const where = vigenciaId ? { vigenciaId } : {};
+      const memberWhere = baseMemberId ? { memberId: baseMemberId } : {};
+      const [savings, loans, liquidations] = await Promise.all([
+        prisma.saving.aggregate({ where: { deletedAt: null, ...where, ...memberWhere }, _sum: { amount: true } }),
+        prisma.loan.aggregate({ where: { deletedAt: null, ...where, ...memberWhere }, _sum: { principal: true, balance: true, pendingInterest: true, generatedInterest: true } }),
+        prisma.liquidation.aggregate({ where: { ...where, ...memberWhere }, _sum: { finalAmount: true } })
+      ]);
+      rows = [
+        ["Ahorros", Number(savings._sum.amount || 0)],
+        ["Capital prestado", Number(loans._sum.principal || 0)],
+        ["Capital pendiente", Number(loans._sum.balance || 0)],
+        ["Intereses pendientes", Number(loans._sum.pendingInterest || 0)],
+        ["Intereses generados", Number(loans._sum.generatedInterest || 0)],
+        ["Liquidado", Number(liquidations._sum.finalAmount || 0)]
+      ];
+    }
+
+    if (format === "excel" || format === "xlsx") {
+      const sheet = XLSX.utils.aoa_to_sheet([[title], columns, ...rows]);
+      sheet["!cols"] = columns.map((column) => ({ wch: Math.max(column.length + 2, 18) }));
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, sheet, "Reporte");
+      const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "buffer" });
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", `attachment; filename="${reportId}-${vigenciaId || "general"}.xlsx"`);
+      return res.send(buffer);
+    }
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${reportId}-${vigenciaId || "general"}.pdf"`);
+    const doc = new PDFDocument({ margin: 50 });
+    doc.pipe(res);
+    doc.fontSize(18).text(title, { align: "center" });
+    doc.moveDown();
+    doc.fontSize(10);
+    for (const row of [columns, ...rows]) {
+      doc.text(row.map((value) => typeof value === "number" ? value.toLocaleString("es-CO") : String(value)).join("  |  "), { width: 500 });
+      doc.moveDown(0.35);
+    }
+    doc.end();
+  } catch (error) { next(error); }
+});
+
 app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res, next) => {
   try {
     const vigenciaId = req.query.vigenciaId;
@@ -3606,7 +3730,8 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
         totalPrestado: loans._sum.principal || 0,
         carteraPendiente: loans._sum.balance || 0,
         deudasPendientes: roundMoney(Number(loans._sum.balance || 0) + Number(loans._sum.pendingInterest || 0)
-          + sales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0)),
+          + sales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0)
+          + raffleEntries.reduce((sum, entry) => entry.annulledAt ? sum : sum + Math.max(0, Number(entry.amount) - Number(entry.discountedAmount || 0)), 0)),
         numeroRifa: member?.raffleNumber || null,
         gananciasPropias: liquidation ? roundMoney(Number(liquidation.activityGain) + Number(liquidation.loanGain) + Number(liquidation.raffleGain)) : null,
         valorProyectadoLiquidacion: liquidation?.finalAmount ?? null,
@@ -3638,7 +3763,7 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
       prisma.loan.aggregate({ where: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) }, _sum: { principal: true, balance: true, pendingInterest: true, generatedInterest: true } }),
       prisma.member.count({ where: memberWhere })
     ]);
-    const [paidCapital, collectedInterest, activeLoans, completedLoans, activities, activitySales, monthlyRaffleGains, legacyRaffleGains, legacyWinnerPrizes, closedAmounts] = await Promise.all([
+    const [paidCapital, collectedInterest, activeLoans, completedLoans, activities, activitySales, raffleFees, monthlyRaffleGains, legacyRaffleGains, legacyWinnerPrizes, closedAmounts] = await Promise.all([
       prisma.loanPayment.aggregate({ where: { annulledAt: null, loan: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } }, _sum: { principal: true } }),
       prisma.loanPayment.aggregate({ where: { annulledAt: null, loan: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } }, _sum: { interest: true } }),
       prisma.loan.count({ where: { ... (vigenciaId ? { vigenciaId } : {}), deletedAt: null, status: "ACTIVO" } }),
@@ -3650,6 +3775,10 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
       prisma.activitySale.findMany({
         where: { activity: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } },
         include: { payments: { select: { amount: true } } }
+      }),
+      prisma.raffleMemberPayment.findMany({
+        where: { paidAt: null, annulledAt: null, raffleMonth: vigenciaId ? { program: { vigenciaId } } : {} },
+        select: { amount: true, discountedAmount: true }
       }),
       prisma.raffleProgramDistribution.aggregate({
         where: { type: { in: ["SOCIO", "GANADOR"] }, raffleMonth: { finalizedAt: { not: null }, program: { ...(vigenciaId ? { vigenciaId } : {}), vigencia: { deletedAt: null } } } },
@@ -3670,7 +3799,8 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
       totalPrestado: loans._sum.principal || 0,
       carteraPendiente: loans._sum.balance || 0,
       deudasPendientes: roundMoney(Number(loans._sum.balance || 0) + Number(loans._sum.pendingInterest || 0)
-        + activitySales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0)),
+        + activitySales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0)
+        + raffleFees.reduce((sum, fee) => sum + Math.max(0, Number(fee.amount) - Number(fee.discountedAmount || 0)), 0)),
       capitalRecuperado: paidCapital._sum.principal || 0,
       interesesPendientes: loans._sum.pendingInterest || 0,
       interesesRecaudados: collectedInterest._sum.interest || 0,
@@ -3877,4 +4007,4 @@ cron.schedule("0 2 * * *", () => {
   updateRuleStatuses().catch((error) => console.error("No fue posible actualizar los estados de reglas:", error));
 });
 
-app.listen(port, () => console.log(`La Natillera de Lili API listening on http://localhost:${port}`));
+app.listen(port, () => console.log(`Ahorro Navideño API listening on http://localhost:${port}`));

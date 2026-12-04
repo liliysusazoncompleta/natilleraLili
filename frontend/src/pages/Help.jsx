@@ -21,7 +21,7 @@ function ExampleScreen({ guide }) {
       <Paper variant="outlined" sx={{ overflow: "hidden", bgcolor: "grey.50" }}>
         <Box sx={{ bgcolor: "primary.main", color: "white", px: 2, py: 1, display: "flex", gap: 1, alignItems: "center" }}>
           <Typography aria-hidden="true">● ● ●</Typography>
-          <Typography variant="caption">Natillera Lili · Ejemplo</Typography>
+          <Typography variant="caption">Ahorro Navideño · Ejemplo</Typography>
         </Box>
         <Box sx={{ p: 2, display: "grid", gap: 1 }}>
           <Typography fontWeight={700}>{guide.example[0]}</Typography>

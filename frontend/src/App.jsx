@@ -16,6 +16,7 @@ const Activities = lazy(() => import("./pages/Activities"));
 const Help = lazy(() => import("./pages/Help"));
 const Rules = lazy(() => import("./pages/Rules"));
 const Liquidations = lazy(() => import("./pages/Liquidations"));
+const Reports = lazy(() => import("./pages/Reports"));
 
 function Protected({ children }) {
   const user = useAuthStore((state) => state.user);
@@ -94,10 +95,7 @@ export default function App() {
           ] }
           ]} /></AdminOnly>} />
           <Route path="liquidaciones" element={<Liquidations />} />
-          <Route path="reportes" element={<SimpleModule title="Reportes" endpoint="/reportes" filterConfig={[
-          { name: "search", label: "Buscar reporte" },
-          { name: "vigenciaId", label: "Vigencia", optionsFrom: "/vigencias", optionLabel: (item) => String(item.year) }
-          ]} />} />
+          <Route path="reportes" element={<Reports />} />
         </Route>
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
