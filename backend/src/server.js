@@ -6,20 +6,22 @@ import rateLimit from "express-rate-limit";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
-import { basename } from "node:path";
 import cron from "node-cron";
 import swaggerUi from "swagger-ui-express";
+import PDFDocument from "pdfkit";
+import * as XLSX from "xlsx";
 import { PrismaClient } from "@prisma/client";
 import { createAppConfig } from "./config.js";
 import { getAppContact } from "./app-contact.js";
-import { readRulePdf, removeRulePdf, storeRulePdf } from "./rules-files.js";
-import { canPublishRules, modificationWindow, normalizePdfFileName, rulesStatus, validateConsultationContact, validatePdfBuffer, validateRulesMetadata } from "./rules-policy.js";
+import { readRulePdf, removeRulePdf } from "./rules-files.js";
+import { createRulesPdf, createRulesWord } from "./rules-documents.js";
+import { canPublishRules, modificationWindow, rulesContent, rulesStatus, validateConsultationContact, validateRulesMetadata } from "./rules-policy.js";
 import { canAccessWithoutMember, savePasswordChange, validatePassword, verifyPasswordChange } from "./password.js";
-import { addMonthsClamped, allocatePayment, calculateMonthlyInterest, roundMoney, validateLoanTerms } from "./loan-finance.js";
+import { addMonthsClamped, allocatePayment, allocatePaymentByConcept, calculateMonthlyInterest, inferPaymentConcept, recalculateLoanLedger, roundMoney, validateLoanTerms } from "./loan-finance.js";
 import { createLoan, updateLoan } from "./loan-creation.js";
 import { summarizeLoanPayments } from "./debt-summary.js";
 import { loadSettlement, saveSettlement } from "./liquidation.js";
-import { calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { allocateInitialSalePayment, calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
 import {
@@ -42,13 +44,12 @@ app.use(cors({
   origin: (origin, callback) => callback(null, !origin || corsOrigins.includes(origin)),
   credentials: true
 }));
-app.use("/api/reglas", express.raw({ type: "application/pdf", limit: "15mb" }));
 app.use(express.json({ limit: "1mb" }));
 app.use("/api", rateLimit({ windowMs: 15 * 60 * 1000, limit: 300 }));
 
 const openapi = {
   openapi: "3.0.3",
-  info: { title: "La Natillera de Lili API", version: "1.0.0" },
+  info: { title: "Ahorro Navideño API", version: "1.0.0" },
   servers: [{ url: "/api" }],
   components: {
     securitySchemes: { bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "JWT" } },
@@ -288,7 +289,25 @@ function parseActivityAmount(value, label) {
   return roundMoney(amount);
 }
 
-app.get("/api/health", (_req, res) => res.json({ status: "ok", service: "La Natillera de Lili" }));
+function parseActivityPaymentDate(value, label) {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    try {
+      return new Date(parseCalendarDate(value, label).getTime() + (5 * 60 * 60 * 1000));
+    } catch (error) {
+      if (error instanceof RangeError) error.status = 400;
+      throw error;
+    }
+  }
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) {
+    const error = new Error(`${label} no es válida`);
+    error.status = 400;
+    throw error;
+  }
+  return date;
+}
+
+app.get("/api/health", (_req, res) => res.json({ status: "ok", service: "Ahorro Navideño" }));
 app.get("/api/app-contact", (_req, res, next) => {
   try {
     res.json(getAppContact());
@@ -472,6 +491,47 @@ async function ensureConsultationAdmin(client, userId) {
   return user;
 }
 
+function ruleDocumentFileName(title, year, extension) {
+  const stem = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 100) || "reglas";
+  return `${stem}-${year}.${extension}`;
+}
+
+function ruleContentChecksum(period) {
+  return crypto.createHash("sha256")
+    .update(JSON.stringify([period.vigencia.year, period.title, rulesContent(period)]))
+    .digest("hex");
+}
+
+async function createRulesVersion(client, period, actorUserId, publishedAt) {
+  const checksum = ruleContentChecksum(period);
+  const content = rulesContent(period);
+  const latest = await client.ruleVersion.findFirst({
+    where: { rulePeriodId: period.id }, orderBy: { version: "desc" }
+  });
+  if (latest?.checksum === checksum) {
+    if (publishedAt && !latest.publishedAt) {
+      return client.ruleVersion.update({ where: { id: latest.id }, data: { publishedAt } });
+    }
+    return latest;
+  }
+  return client.ruleVersion.create({
+    data: {
+      rulePeriodId: period.id,
+      version: (latest?.version || 0) + 1,
+      title: period.title,
+      description: period.description,
+      content,
+      fileName: ruleDocumentFileName(period.title, period.vigencia.year, "pdf"),
+      filePath: null,
+      fileSize: null,
+      checksum,
+      uploadedById: actorUserId,
+      publishedAt: publishedAt || null
+    }
+  });
+}
+
 async function userIsOnlyActiveRulesContact(userId, client = prisma) {
   const assignments = await client.ruleConsultationContact.findMany({
     where: { userId, active: true },
@@ -504,6 +564,7 @@ function publicRulePeriod(period, role) {
       version: version.version,
       title: version.title,
       description: version.description,
+      content: version.content,
       fileName: version.fileName,
       fileSize: version.fileSize,
       publishedAt: version.publishedAt,
@@ -534,6 +595,7 @@ function publicRulePeriod(period, role) {
     year: period.vigencia.year,
     title: period.title,
     description: period.description,
+    content: rulesContent(period),
     status,
     publishedAt: period.publishedAt,
     startDate: period.vigencia.startDate,
@@ -547,24 +609,76 @@ function publicRulePeriod(period, role) {
 }
 
 async function updateRuleStatuses() {
-  const periods = await prisma.rulePeriod.findMany({
-    include: { vigencia: { select: { year: true, startDate: true } } }
-  });
-  const now = new Date();
-  for (const period of periods) {
-    const status = rulesStatus({ publishedAt: period.publishedAt, startDate: period.vigencia.startDate, year: period.vigencia.year }, now);
-    if (period.status === status) continue;
-    await prisma.$transaction(async (tx) => {
-      await tx.rulePeriod.update({ where: { id: period.id }, data: { status } });
-      await recordRuleChange(tx, period.id, null, "STATUS_CHANGED", `Estado de las reglas actualizado automáticamente a ${status}`, {
-        previousStatus: period.status, status
-      });
-    });
+  const periods = await prisma.rulePeriod.findMany({ select: { id: true } });
+  for (const { id } of periods) {
+    const now = new Date();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await prisma.$transaction(async (tx) => {
+          const period = await tx.rulePeriod.findUnique({
+            where: { id },
+            include: { vigencia: { select: { year: true, startDate: true } } }
+          });
+          if (!period) return;
+          const window = modificationWindow(period.vigencia.startDate, now);
+          if (!period.publishedAt && !window.canModify) {
+            const [activeContactCount, latest] = await Promise.all([
+              tx.ruleConsultationContact.count({
+                where: {
+                  rulePeriodId: period.id, active: true,
+                  user: { role: "ADMINISTRADOR", status: "ACTIVO", deletedAt: null }
+                }
+              }),
+              tx.ruleVersion.findFirst({
+                where: { rulePeriodId: period.id }, orderBy: { version: "desc" }
+              })
+            ]);
+            const hasContent = Boolean(rulesContent(period)) || Boolean(latest?.filePath);
+            if (canPublishRules({ hasContent, activeContactCount })) {
+              const version = rulesContent(period)
+                ? await createRulesVersion(tx, period, period.createdById, now)
+                : await tx.ruleVersion.update({ where: { id: latest.id }, data: { publishedAt: now } });
+              const published = await tx.rulePeriod.update({
+                where: { id: period.id },
+                data: { publishedAt: now, status: rulesStatus({
+                  publishedAt: now, startDate: period.vigencia.startDate, year: period.vigencia.year
+                }, now) }
+              });
+              await recordRuleChange(tx, period.id, null, "PUBLISHED_AUTOMATICALLY",
+                `Las reglas se publicaron automáticamente en la versión ${version.version}`, {
+                  version: version.version, publishedAt: now
+                });
+              if (published.status !== period.status) {
+                await recordRuleChange(tx, period.id, null, "STATUS_CHANGED",
+                  `Estado de las reglas actualizado automáticamente a ${published.status}`, {
+                    previousStatus: period.status, status: published.status
+                  });
+              }
+              return;
+            }
+          }
+          const status = rulesStatus({
+            publishedAt: period.publishedAt, startDate: period.vigencia.startDate, year: period.vigencia.year
+          }, now);
+          if (period.status !== status) {
+            await tx.rulePeriod.update({ where: { id: period.id }, data: { status } });
+            await recordRuleChange(tx, period.id, null, "STATUS_CHANGED",
+              `Estado de las reglas actualizado automáticamente a ${status}`, {
+                previousStatus: period.status, status
+              });
+          }
+        }, { isolationLevel: "Serializable" });
+        break;
+      } catch (error) {
+        if (error.code !== "P2034" || attempt > 0) throw error;
+      }
+    }
   }
 }
 
 app.get("/api/reglas", async (req, res, next) => {
   try {
+    await updateRuleStatuses();
     const periods = await prisma.rulePeriod.findMany({
       where: req.user.role === "ADMINISTRADOR" ? {} : { publishedAt: { not: null } },
       include: {
@@ -604,7 +718,7 @@ app.get("/api/reglas/administradores", requireAdmin, async (_req, res, next) => 
 
 app.post("/api/reglas", requireAdmin, async (req, res, next) => {
   try {
-    const { title, description } = validateRulesMetadata(req.body);
+    const { title, description, content } = validateRulesMetadata(req.body);
     const vigencia = await prisma.vigencia.findFirst({ where: { id: req.body.vigenciaId, deletedAt: null } });
     if (!vigencia) return res.status(404).json({ error: "No se encontró la vigencia anual" });
     const contactInput = validateConsultationContact(req.body.contact || {});
@@ -612,7 +726,7 @@ app.post("/api/reglas", requireAdmin, async (req, res, next) => {
       await ensureConsultationAdmin(tx, req.body.contact?.userId);
       const created = await tx.rulePeriod.create({
         data: {
-          vigenciaId: vigencia.id, title, description, createdById: req.user.sub,
+          vigenciaId: vigencia.id, title, description, content, createdById: req.user.sub,
           contacts: { create: { ...contactInput, userId: req.body.contact.userId } }
         }
       });
@@ -640,6 +754,7 @@ app.post("/api/reglas", requireAdmin, async (req, res, next) => {
 
 app.get("/api/reglas/:vigenciaId", async (req, res, next) => {
   try {
+    await updateRuleStatuses();
     let period = await findRulePeriod(req.params.vigenciaId);
     if (!period || (req.user.role !== "ADMINISTRADOR" && !period.publishedAt)) {
       return res.status(404).json({ error: "No hay reglas publicadas para esa vigencia" });
@@ -682,7 +797,7 @@ app.delete("/api/reglas/:vigenciaId", requireAdmin, async (req, res, next) => {
     }, { isolationLevel: "Serializable" });
 
     const cleanupResults = await Promise.allSettled(
-      period.versions.map((version) => removeRulePdf(version.filePath))
+      period.versions.filter((version) => version.filePath).map((version) => removeRulePdf(version.filePath))
     );
     const failedCleanupCount = cleanupResults.filter((result) => result.status === "rejected").length;
     if (failedCleanupCount) {
@@ -707,13 +822,20 @@ app.patch("/api/reglas/:vigenciaId", requireAdmin, async (req, res, next) => {
     if (locked) throw locked;
     const metadata = validateRulesMetadata({
       title: req.body.title ?? period.title,
-      description: req.body.description ?? period.description
+      description: req.body.description ?? period.description,
+      content: req.body.description !== undefined
+        ? req.body.description
+        : req.body.content ?? period.content ?? period.description
     });
     const updated = await prisma.$transaction(async (tx) => {
       const item = await tx.rulePeriod.update({ where: { id: period.id }, data: metadata });
-      await recordRuleChange(tx, period.id, req.user.sub, "METADATA_UPDATED", "Se actualizó el título o descripción de las reglas", {
+      await recordRuleChange(tx, period.id, req.user.sub, "METADATA_UPDATED", "Se actualizó el contenido o los datos generales de las reglas", {
         previous: { title: period.title, description: period.description },
-        current: metadata
+        current: {
+          title: metadata.title,
+          description: metadata.description,
+          contentChanged: period.content !== metadata.content
+        }
       });
       return item;
     });
@@ -733,37 +855,32 @@ app.patch("/api/reglas/:vigenciaId", requireAdmin, async (req, res, next) => {
 });
 
 app.post("/api/reglas/:vigenciaId/versiones", requireAdmin, async (req, res, next) => {
-  let storedFile;
   try {
     const period = await findRulePeriod(req.params.vigenciaId);
     if (!period) return res.status(404).json({ error: "No se encontró el reglamento" });
     const locked = ruleModificationError(period);
     if (locked) throw locked;
-    const buffer = validatePdfBuffer(req.body);
-    let originalName;
-    try { originalName = decodeURIComponent(req.headers["x-file-name"] || "reglas.pdf"); }
-    catch { return res.status(400).json({ error: "El nombre del archivo no es válido" }); }
-    const fileName = normalizePdfFileName(basename(originalName));
-    storedFile = await storeRulePdf(buffer);
-    const last = await prisma.ruleVersion.findFirst({ where: { rulePeriodId: period.id }, orderBy: { version: "desc" }, select: { version: true } });
-    const versionNumber = (last?.version || 0) + 1;
+    if (!rulesContent(period)) return res.status(409).json({ error: "Escriba las reglas en el campo Descripción antes de guardar una versión" });
+    const currentChecksum = ruleContentChecksum(period);
     const version = await prisma.$transaction(async (tx) => {
-      const created = await tx.ruleVersion.create({
-        data: {
-          rulePeriodId: period.id, version: versionNumber, title: period.title, description: period.description,
-          fileName, filePath: storedFile.filePath, fileSize: storedFile.fileSize, checksum: storedFile.checksum,
-          uploadedById: req.user.sub, ...(period.publishedAt ? { publishedAt: new Date() } : {})
-        }
+      const latestVersion = await tx.ruleVersion.findFirst({
+        where: { rulePeriodId: period.id }, orderBy: { version: "desc" }, select: { checksum: true }
       });
-      await recordRuleChange(tx, period.id, req.user.sub, "VERSION_CREATED", `Se cargó la versión ${versionNumber} (${fileName})`, {
-        version: versionNumber, fileName, size: storedFile.fileSize, checksum: storedFile.checksum
+      if (latestVersion?.checksum === currentChecksum) {
+        const error = new Error("El contenido no ha cambiado desde la última versión");
+        error.status = 409;
+        throw error;
+      }
+      const created = await createRulesVersion(tx, period, req.user.sub, null);
+      await recordRuleChange(tx, period.id, req.user.sub, "VERSION_CREATED", `Se guardó la versión ${created.version}`, {
+        version: created.version, fileName: created.fileName, checksum: created.checksum
       });
       return created;
-    });
+    }, { isolationLevel: "Serializable" });
     res.status(201).json({ id: version.id, version: version.version, fileName: version.fileName, publishedAt: version.publishedAt });
   } catch (error) {
-    if (storedFile) await removeRulePdf(storedFile.filePath).catch((cleanupError) => console.error("No fue posible limpiar un PDF de reglas que no se guardó:", cleanupError));
     if (error instanceof RangeError) return res.status(400).json({ error: error.message });
+    if (error.code === "P2034" || error.code === "P2002") return res.status(409).json({ error: "Las reglas cambiaron durante la operación; actualice e inténtelo nuevamente" });
     if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);
   }
@@ -774,7 +891,9 @@ app.post("/api/reglas/:vigenciaId/publicar", requireAdmin, async (req, res, next
     const period = await findRulePeriod(req.params.vigenciaId);
     if (!period) return res.status(404).json({ error: "No se encontró el reglamento" });
     const latestVersion = await prisma.ruleVersion.findFirst({ where: { rulePeriodId: period.id }, orderBy: { version: "desc" } });
-    if (!latestVersion) return res.status(409).json({ error: "Cargue el PDF oficial antes de publicar las reglas" });
+    if (!rulesContent(period) && !latestVersion?.filePath) {
+      return res.status(409).json({ error: "Escriba las reglas en el campo Descripción antes de publicarlas" });
+    }
     const now = new Date();
     const updated = await prisma.$transaction(async (tx) => {
       const activeContactCount = await tx.ruleConsultationContact.count({
@@ -783,30 +902,34 @@ app.post("/api/reglas/:vigenciaId/publicar", requireAdmin, async (req, res, next
           user: { role: "ADMINISTRADOR", status: "ACTIVO", deletedAt: null }
         }
       });
-      if (!canPublishRules({ hasPdf: Boolean(latestVersion), activeContactCount })) {
-        const error = new Error(!latestVersion
-          ? "Cargue el PDF oficial antes de publicar las reglas"
+      if (!canPublishRules({ hasContent: Boolean(rulesContent(period)) || Boolean(latestVersion?.filePath), activeContactCount })) {
+        const error = new Error(!rulesContent(period) && !latestVersion?.filePath
+          ? "Escriba las reglas en el campo Descripción antes de publicarlas"
           : "Asigne al menos un contacto activo con rol Administrador antes de publicar");
         error.status = 409;
         throw error;
       }
-      if (period.publishedAt && latestVersion.publishedAt) {
-        return { status: period.status, publishedAt: period.publishedAt, version: latestVersion.version, alreadyPublished: true };
-      }
-      const version = await tx.ruleVersion.update({
-        where: { id: latestVersion.id },
-        data: latestVersion.publishedAt ? {} : { publishedAt: now }
+      const latest = await tx.ruleVersion.findFirst({
+        where: { rulePeriodId: period.id }, orderBy: { version: "desc" }
       });
+      const unchangedPublishedVersion = period.publishedAt && latest?.publishedAt &&
+        (rulesContent(period) ? latest.checksum === ruleContentChecksum(period) : Boolean(latest.filePath));
+      if (unchangedPublishedVersion) {
+        return { status: period.status, publishedAt: period.publishedAt, version: latest.version, alreadyPublished: true };
+      }
+      const currentVersion = rulesContent(period)
+        ? await createRulesVersion(tx, period, req.user.sub, now)
+        : await tx.ruleVersion.update({ where: { id: latest.id }, data: { publishedAt: latest.publishedAt || now } });
       const published = await tx.rulePeriod.update({
         where: { id: period.id },
         data: { publishedAt: period.publishedAt || now, status: rulesStatus({
           publishedAt: period.publishedAt || now, startDate: period.vigencia.startDate, year: period.vigencia.year
         }) }
       });
-      await recordRuleChange(tx, period.id, req.user.sub, "PUBLISHED", `Se publicó la versión ${version.version}`, {
-        version: version.version, publishedAt: version.publishedAt || now
+      await recordRuleChange(tx, period.id, req.user.sub, "PUBLISHED", `Se publicó la versión ${currentVersion.version}`, {
+        version: currentVersion.version, publishedAt: currentVersion.publishedAt || now
       });
-      return { status: published.status, publishedAt: published.publishedAt, version: version.version, alreadyPublished: false };
+      return { status: published.status, publishedAt: published.publishedAt, version: currentVersion.version, alreadyPublished: false };
     }, { isolationLevel: "Serializable" });
     res.json(updated);
   } catch (error) {
@@ -835,7 +958,7 @@ app.delete("/api/reglas/:vigenciaId/versiones/:versionId", requireAdmin, async (
         version: version.version, fileName: version.fileName, checksum: version.checksum
       });
     });
-    await removeRulePdf(version.filePath);
+    if (version.filePath) await removeRulePdf(version.filePath);
     res.json({ message: "Versión eliminada" });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
@@ -856,10 +979,12 @@ app.get("/api/reglas/:vigenciaId/versiones/:versionId/pdf", async (req, res, nex
       }
     });
     if (!version) return res.status(404).json({ error: "No se encontró la versión publicada" });
-    const content = await readRulePdf(version.filePath);
+    const content = version.filePath
+      ? await readRulePdf(version.filePath)
+      : await createRulesPdf({ ...version, year: period.vigencia.year });
     res.set({
       "Content-Type": "application/pdf",
-      "Content-Disposition": `${req.query.download === "1" ? "attachment" : "inline"}; filename="${version.fileName}"`,
+      "Content-Disposition": `${req.query.download === "1" ? "attachment" : "inline"}; filename="${version.fileName.replace(/["\\]/g, "_")}"`,
       "Content-Length": String(content.length),
       "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",
@@ -869,6 +994,34 @@ app.get("/api/reglas/:vigenciaId/versiones/:versionId/pdf", async (req, res, nex
   } catch (error) {
     if (error.code === "ENOENT") return res.status(410).json({ error: "El PDF ya no está disponible en el almacenamiento del servidor" });
     if (error instanceof RangeError) return res.status(400).json({ error: error.message });
+    next(error);
+  }
+});
+
+app.get("/api/reglas/:vigenciaId/versiones/:versionId/word", async (req, res, next) => {
+  try {
+    const period = await findRulePeriod(req.params.vigenciaId);
+    if (!period || (req.user.role !== "ADMINISTRADOR" && !period.publishedAt)) {
+      return res.status(404).json({ error: "No se encontró el reglamento" });
+    }
+    const version = await prisma.ruleVersion.findFirst({
+      where: {
+        id: req.params.versionId, rulePeriodId: period.id,
+        ...(req.user.role === "ADMINISTRADOR" ? {} : { publishedAt: { not: null } })
+      }
+    });
+    if (!version) return res.status(404).json({ error: "No se encontró la versión publicada" });
+    if (!version.content.trim()) return res.status(409).json({ error: "Esta versión antigua no tiene contenido editable para generar un documento Word" });
+    const content = await createRulesWord({ ...version, year: period.vigencia.year });
+    res.set({
+      "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "Content-Disposition": `attachment; filename="${ruleDocumentFileName(version.title, period.vigencia.year, "docx")}"`,
+      "Content-Length": String(content.length),
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff"
+    });
+    res.send(content);
+  } catch (error) {
     next(error);
   }
 });
@@ -1188,7 +1341,7 @@ app.get("/api/ahorros", requirePermission("ahorros", "consultar"), async (req, r
       if (!req.memberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
       where.memberId = req.memberId;
     }
-    if (req.query.memberId) where.memberId = req.query.memberId;
+    if (req.query.memberId && req.user.role !== "SOCIO") where.memberId = req.query.memberId;
     if (req.query.vigenciaId) where.vigenciaId = req.query.vigenciaId;
     if (req.query.search) where.OR = [
       { observation: { contains: req.query.search, mode: "insensitive" } },
@@ -1387,44 +1540,91 @@ app.get("/api/prestamos/resumen", requirePermission("prestamos", "consultar"), a
 
 app.post("/api/pagos", requirePermission("pagos", "crear"), requireAdmin, async (req, res, next) => {
   try {
-    await accrueLoanInterest();
-    const amount = Number(req.body.amount);
+    const amount = parseActivityAmount(req.body.amount, "El valor del pago");
     const paymentDate = req.body.date ? new Date(req.body.date) : new Date();
-    if (!req.body.loanId || !Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: "Préstamo y valor de pago válido son obligatorios" });
+    const concept = req.body.concept;
+    if (!req.body.loanId || amount <= 0) return res.status(400).json({ error: "Préstamo y valor de pago válido son obligatorios" });
+    if (!["INTERES", "CAPITAL"].includes(concept)) return res.status(400).json({ error: "Seleccione si el pago corresponde a intereses o capital" });
     if (Number.isNaN(paymentDate.getTime()) || paymentDate > new Date()) return res.status(400).json({ error: "La fecha del pago no es válida" });
     const result = await prisma.$transaction(async (tx) => {
-      const loan = await tx.loan.findUnique({ where: { id: req.body.loanId } });
+      const loan = await tx.loan.findUnique({ where: { id: req.body.loanId }, include: { vigencia: true } });
       if (!loan) return { error: "Préstamo no encontrado", status: 404 };
       if (loan.status !== "ACTIVO") return { error: "El préstamo no está activo", status: 400 };
+      if (loan.vigencia.status !== "ABIERTA") return { error: "Solo se pueden registrar pagos mientras la vigencia del préstamo esté abierta", status: 409 };
       if (utcDay(paymentDate) < utcDay(loan.date)) return { error: "La fecha del pago no puede ser anterior al desembolso", status: 400 };
-      if (utcDay(paymentDate) < utcDay(loan.lastInterestAt)) return { error: "La fecha del pago no puede ser anterior al último cálculo de intereses", status: 400 };
-      const balanceBefore = roundMoney(Number(loan.balance));
-      const allocation = allocatePayment(amount, balanceBefore, loan.pendingInterest);
-      if (!allocation) return { error: "El pago supera el total adeudado del préstamo", status: 400 };
-      const payment = await tx.loanPayment.create({ data: {
+      const createdPayment = await tx.loanPayment.create({ data: {
         loanId: loan.id,
-        amount: allocation.amount,
-        principal: allocation.principal,
-        interest: allocation.interest,
+        amount,
+        principal: concept === "CAPITAL" ? amount : 0,
+        interest: concept === "INTERES" ? amount : 0,
         mora: 0,
-        previousBalance: balanceBefore,
-        newBalance: allocation.balance,
+        previousBalance: Number(loan.balance),
+        newBalance: Number(loan.balance),
         observations: req.body.observations || null,
         recordedBy: req.user.sub,
         date: paymentDate
       } });
+      const activePayments = await tx.loanPayment.findMany({
+        where: { loanId: loan.id, annulledAt: null },
+        orderBy: [{ date: "asc" }, { createdAt: "asc" }, { id: "asc" }]
+      });
+      const ledger = recalculateLoanLedger({
+        principal: loan.principal,
+        rate: loan.rate,
+        date: loan.date,
+        anchorAt: loan.interestAnchorAt,
+        payments: activePayments,
+        now: new Date()
+      });
+      const calculatedPayments = new Map(ledger.payments.map((entry) => [entry.id, entry]));
+      let payment;
+      for (const entry of activePayments) {
+        const calculated = calculatedPayments.get(entry.id);
+        const data = {
+          amount: calculated.amount,
+          interest: calculated.interest,
+          principal: calculated.principal,
+          previousBalance: calculated.previousBalance,
+          newBalance: calculated.newBalance
+        };
+        const changed = ["interest", "principal", "previousBalance", "newBalance"]
+          .some((key) => Number(entry[key]) !== data[key]);
+        const updated = await tx.loanPayment.update({ where: { id: entry.id }, data });
+        if (entry.id === createdPayment.id) payment = updated;
+        else if (changed) {
+          const previousConcept = inferPaymentConcept(entry);
+          await audit(req, "RECALCULATE", "loan_payment", entry.id, {
+            reason: "Recalcular conceptos al registrar un pago",
+            concept: previousConcept,
+            previous: {
+              interest: String(entry.interest), principal: String(entry.principal),
+              previousBalance: String(entry.previousBalance), newBalance: String(entry.newBalance)
+            },
+            calculated: data
+          }, tx);
+        }
+      }
       await tx.loan.update({ where: { id: loan.id }, data: {
-        balance: allocation.balance,
-        pendingInterest: allocation.pendingInterest,
-        status: allocation.balance === 0 && allocation.pendingInterest === 0 ? "FINALIZADO" : "ACTIVO"
+        balance: ledger.balance,
+        pendingInterest: ledger.pendingInterest,
+        generatedInterest: ledger.generatedInterest,
+        lastInterestAt: ledger.lastInterestAt,
+        status: ledger.status
       } });
       return { payment };
     }, { isolationLevel: "Serializable" });
     if (result.error) return res.status(result.status).json({ error: result.error });
     const { payment } = result;
-    await audit(req, "CREATE", "loan_payment", payment.id, { loanId: payment.loanId, amount, interest: payment.interest, principal: payment.principal });
+    await audit(req, "CREATE", "loan_payment", payment.id, {
+      loanId: payment.loanId, amount: String(payment.amount),
+      interest: String(payment.interest), principal: String(payment.principal),
+      previousBalance: String(payment.previousBalance), newBalance: String(payment.newBalance)
+    });
     res.status(201).json(payment);
-  } catch (error) { next(error); }
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
 });
 
 app.get("/api/pagos", requirePermission("pagos", "consultar"), async (req, res, next) => {
@@ -1492,8 +1692,8 @@ app.patch("/api/pagos/:id", requirePermission("pagos", "editar"), requireAdmin, 
       const loan = payment.loan;
       const priorBalance = roundMoney(Number(loan.balance) + Number(payment.principal));
       const priorInterest = roundMoney(Number(loan.pendingInterest) + Number(payment.interest));
-      const allocation = allocatePayment(amount, priorBalance, priorInterest);
-      if (!allocation) return { error: "El pago supera el total adeudado del préstamo", status: 400 };
+      const allocation = allocatePaymentByConcept(amount, priorBalance, priorInterest, inferPaymentConcept(payment));
+      if (!allocation) return { error: "El pago supera el saldo disponible para su concepto", status: 400 };
       const updated = await tx.loanPayment.update({ where: { id: payment.id }, data: {
         amount: allocation.amount, interest: allocation.interest, principal: allocation.principal,
         previousBalance: priorBalance, newBalance: allocation.balance,
@@ -1679,31 +1879,80 @@ app.get("/api/actividades/:id/ventas", requirePermission("actividades", "consult
 app.post("/api/actividades/:id/ventas", requirePermission("actividades", "editar"), requireAdmin, requireActivityProductClient, async (req, res, next) => {
   try {
     if (typeof req.body.memberId !== "string" || !req.body.memberId) return res.status(400).json({ error: "Seleccione el socio comprador" });
-    if (typeof req.body.productId !== "string" || !req.body.productId) return res.status(400).json({ error: "Seleccione un producto de la actividad" });
+    const batchRequest = Array.isArray(req.body.items);
+    const requestedItems = batchRequest
+      ? req.body.items
+      : [{ productId: req.body.productId, quantity: req.body.quantity }];
+    if (!requestedItems.length || requestedItems.length > 100) {
+      return res.status(400).json({ error: "Agregue entre 1 y 100 productos a la venta" });
+    }
+    if (requestedItems.some((item) => !item || typeof item.productId !== "string" || !item.productId)) {
+      return res.status(400).json({ error: "Seleccione un producto para cada artículo de la venta" });
+    }
     const initialPayment = parseActivityAmount(req.body.initialPayment ?? 0, "Abono inicial");
-    const sale = await prisma.$transaction(async (tx) => {
+    const sales = await prisma.$transaction(async (tx) => {
       const activity = await tx.activity.findFirst({ where: { id: req.params.id, deletedAt: null }, include: { vigencia: true } });
       if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
       if (activity.vigencia.status !== "ABIERTA") { const error = new Error("La vigencia no está abierta"); error.status = 409; throw error; }
       const member = await tx.member.findFirst({ where: { id: req.body.memberId, vigenciaId: activity.vigenciaId, status: "ACTIVO", deletedAt: null } });
       if (!member) { const error = new Error("El comprador debe ser un socio activo de la vigencia"); error.status = 400; throw error; }
-      const product = await tx.activityProduct.findFirst({ where: { id: req.body.productId, activityId: activity.id } });
-      if (!product) { const error = new Error("El producto no pertenece a esta actividad"); error.status = 400; throw error; }
-      const quantity = parseSaleQuantity(req.body.quantity, product.unitCost, product.unitPrice);
-      let saleData;
-      try { saleData = snapshotSaleProduct(product, quantity, initialPayment); }
-      catch (error) { if (error instanceof RangeError) error.status = 400; throw error; }
-      const created = await tx.activitySale.create({
-        data: {
-          ...saleData,
-          activityId: activity.id, memberId: member.id,
-          ...(initialPayment > 0 ? { payments: { create: { amount: initialPayment, recordedById: req.user.sub } } } : {})
-        }
-      });
+      const productIds = [...new Set(requestedItems.map((item) => item.productId))];
+      const products = await tx.activityProduct.findMany({ where: { id: { in: productIds }, activityId: activity.id } });
+      if (products.length !== productIds.length) {
+        const error = new Error("Todos los productos deben pertenecer a esta actividad"); error.status = 400; throw error;
+      }
+      const productsById = new Map(products.map((product) => [product.id, product]));
+      let saleLines;
+      try {
+        saleLines = requestedItems.map((item) => {
+          const product = productsById.get(item.productId);
+          const unitPrice = parseActivityAmount(item.unitPrice ?? product.unitPrice, "Valor unitario del producto");
+          const quantity = parseSaleQuantity(item.quantity, product.unitCost, unitPrice);
+          const saleData = snapshotSaleProduct(product, quantity, 0, unitPrice);
+          return {
+            productId: product.id,
+            saleData,
+            price: calculateSaleTotals(saleData).price
+          };
+        });
+      } catch (error) {
+        if (error instanceof RangeError) error.status = 400;
+        throw error;
+      }
+      let allocations;
+      try {
+        allocations = allocateInitialSalePayment(saleLines.map((line) => line.price), initialPayment);
+      } catch (error) {
+        if (error instanceof RangeError) error.status = 400;
+        throw error;
+      }
+      const created = [];
+      for (const [index, line] of saleLines.entries()) {
+        const amount = allocations[index];
+        created.push(await tx.activitySale.create({
+          data: {
+            ...line.saleData,
+            activityId: activity.id,
+            memberId: member.id,
+            ...(amount > 0 ? { payments: { create: { amount, recordedById: req.user.sub } } } : {})
+          }
+        }));
+      }
       await recalculateActivityGains(tx, activity);
-      return created;
+      return created.map((sale, index) => ({
+        sale,
+        productId: saleLines[index].productId,
+        initialPayment: allocations[index]
+      }));
     }, { isolationLevel: "Serializable" });
-    await audit(req, "CREATE", "activity_sale", sale.id, { activityId: req.params.id, memberId: req.body.memberId, productId: req.body.productId, quantity: sale.quantity, initialPayment });
+    for (const { sale, productId, initialPayment: allocatedPayment } of sales) {
+      await audit(req, "CREATE", "activity_sale", sale.id, {
+        activityId: req.params.id, memberId: req.body.memberId,
+        productId, quantity: sale.quantity, initialPayment: allocatedPayment
+      });
+    }
+    if (batchRequest) return res.status(201).json({ items: sales.map(({ sale }) => sale) });
+    const [{ sale }] = sales;
     res.status(201).json(sale);
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
@@ -1740,16 +1989,35 @@ app.delete("/api/actividades/:id/ventas/:saleId", requirePermission("actividades
     await prisma.$transaction(async (tx) => {
       const sale = await tx.activitySale.findFirst({
         where: { id: req.params.saleId, activityId: req.params.id, activity: { deletedAt: null } },
-        include: { activity: { include: { vigencia: true } }, payments: { select: { id: true } } }
+        include: {
+          activity: { include: { vigencia: true } },
+          payments: { select: { id: true, amount: true, paidAt: true, observations: true } },
+          member: { select: { firstName: true, lastName: true } }
+        }
       });
       if (!sale) { const error = new Error("Venta no encontrada"); error.status = 404; throw error; }
-      if (sale.activity.vigencia.status !== "ABIERTA" || sale.payments.length) {
-        const error = new Error("No se puede eliminar una venta con abonos o de una vigencia cerrada"); error.status = 409; throw error;
+      if (sale.activity.vigencia.status !== "ABIERTA") {
+        const error = new Error("No se puede eliminar una venta de una vigencia cerrada"); error.status = 409; throw error;
+      }
+      for (const payment of sale.payments) {
+        await audit(req, "DELETE", "activity_sale_payment", payment.id, {
+          saleId: sale.id, amount: String(payment.amount), paidAt: payment.paidAt.toISOString(),
+          observations: payment.observations, reason: "Eliminación de la venta asociada"
+        }, tx);
+      }
+      if (sale.payments.length) {
+        await tx.activitySalePayment.deleteMany({ where: { saleId: sale.id } });
       }
       await tx.activitySale.delete({ where: { id: sale.id } });
+      await audit(req, "DELETE", "activity_sale", sale.id, {
+        activityId: req.params.id, memberId: sale.memberId,
+        memberName: `${sale.member.firstName} ${sale.member.lastName}`.trim(),
+        product: sale.product, quantity: sale.quantity,
+        paymentsDeleted: sale.payments.length,
+        amountPaidDeleted: String(sale.payments.reduce((total, payment) => total + Number(payment.amount), 0))
+      }, tx);
       await recalculateActivityGains(tx, sale.activity);
     }, { isolationLevel: "Serializable" });
-    await audit(req, "DELETE", "activity_sale", req.params.saleId, { activityId: req.params.id });
     res.json({ id: req.params.saleId });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
@@ -1776,6 +2044,89 @@ app.post("/api/actividades/:id/ventas/:saleId/abonos", requirePermission("activi
     }, { isolationLevel: "Serializable" });
     await audit(req, "PAYMENT", "activity_sale_payment", result.id, { saleId: req.params.saleId, amount });
     res.status(201).json(result);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
+app.patch("/api/actividades/:id/ventas/:saleId/abonos/:paymentId", requirePermission("actividades", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    const amount = parseActivityAmount(req.body.amount, "El abono");
+    if (amount <= 0) return res.status(400).json({ error: "El abono debe ser mayor que cero" });
+    const paidAt = req.body.paidAt ? parseActivityPaymentDate(req.body.paidAt, "La fecha del abono") : null;
+    if (paidAt && paidAt > new Date()) {
+      return res.status(400).json({ error: "La fecha del abono no es válida" });
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      const sale = await tx.activitySale.findFirst({
+        where: { id: req.params.saleId, activityId: req.params.id, activity: { deletedAt: null } },
+        include: {
+          activity: { include: { vigencia: true } },
+          payments: true
+        }
+      });
+      if (!sale) { const error = new Error("Venta no encontrada"); error.status = 404; throw error; }
+      if (sale.activity.vigencia.status !== "ABIERTA") {
+        const error = new Error("No se pueden modificar abonos después del cierre de la vigencia"); error.status = 409; throw error;
+      }
+      const payment = sale.payments.find((entry) => entry.id === req.params.paymentId);
+      if (!payment) { const error = new Error("Abono no encontrado"); error.status = 404; throw error; }
+      const balance = participantBalanceWithoutPayment(calculateSaleTotals(sale).price, sale.payments, payment.id);
+      if (amount > balance.balance) {
+        const error = new Error(`El abono supera el saldo disponible de ${balance.balance}`); error.status = 400; throw error;
+      }
+      const updated = await tx.activitySalePayment.update({
+        where: { id: payment.id },
+        data: {
+          amount,
+          ...(paidAt ? { paidAt } : {}),
+          ...(req.body.observations !== undefined ? { observations: req.body.observations || null } : {})
+        }
+      });
+      return { payment: updated, previous: payment };
+    }, { isolationLevel: "Serializable" });
+    await audit(req, "UPDATE", "activity_sale_payment", result.payment.id, {
+      saleId: req.params.saleId, amount: String(result.payment.amount),
+      paidAt: result.payment.paidAt.toISOString(), observations: result.payment.observations,
+      previous: {
+        amount: String(result.previous.amount),
+        paidAt: result.previous.paidAt.toISOString(),
+        observations: result.previous.observations
+      }
+    });
+    res.json(result.payment);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
+app.delete("/api/actividades/:id/ventas/:saleId/abonos/:paymentId", requirePermission("actividades", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    await prisma.$transaction(async (tx) => {
+      const sale = await tx.activitySale.findFirst({
+        where: { id: req.params.saleId, activityId: req.params.id, activity: { deletedAt: null } },
+        include: {
+          activity: { include: { vigencia: true } },
+          payments: { where: { id: req.params.paymentId } }
+        }
+      });
+      if (!sale) { const error = new Error("Venta no encontrada"); error.status = 404; throw error; }
+      if (sale.activity.vigencia.status !== "ABIERTA") {
+        const error = new Error("No se pueden eliminar abonos después del cierre de la vigencia"); error.status = 409; throw error;
+      }
+      const payment = sale.payments[0];
+      if (!payment) { const error = new Error("Abono no encontrado"); error.status = 404; throw error; }
+      await tx.activitySalePayment.delete({ where: { id: payment.id } });
+      await audit(req, "DELETE", "activity_sale_payment", payment.id, {
+        activityId: req.params.id, saleId: sale.id,
+        amount: String(payment.amount), paidAt: payment.paidAt.toISOString(),
+        observations: payment.observations, reason: "Eliminación individual de abono"
+      }, tx);
+      await recalculateActivityGains(tx, sale.activity);
+    }, { isolationLevel: "Serializable" });
+    res.json({ id: req.params.paymentId });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);
@@ -2037,6 +2388,96 @@ app.post("/api/actividades/:id/participantes/:memberId/abonos", requirePermissio
       paidAt
     });
     res.status(201).json(result);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
+app.patch("/api/actividades/:id/participantes/:memberId/abonos/:paymentId", requirePermission("actividades", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    const amount = parseActivityAmount(req.body.amount, "El abono");
+    if (amount <= 0) return res.status(400).json({ error: "El abono debe ser mayor que cero" });
+    const paidAt = req.body.paidAt ? parseActivityPaymentDate(req.body.paidAt, "La fecha del abono") : null;
+    if (paidAt && paidAt > new Date()) {
+      return res.status(400).json({ error: "La fecha del abono no es válida" });
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      const activity = await tx.activity.findFirst({
+        where: { id: req.params.id, deletedAt: null },
+        include: {
+          vigencia: { select: { status: true } },
+          participants: {
+            where: { memberId: req.params.memberId },
+            include: { payments: true }
+          }
+        }
+      });
+      if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
+      if (activity.vigencia.status !== "ABIERTA") {
+        const error = new Error("No se pueden modificar abonos después del cierre de la vigencia"); error.status = 409; throw error;
+      }
+      const participant = activity.participants[0];
+      if (!participant) { const error = new Error("El socio no está registrado como participante de esta actividad"); error.status = 404; throw error; }
+      const payment = participant.payments.find((entry) => entry.id === req.params.paymentId);
+      if (!payment) { const error = new Error("Abono no encontrado"); error.status = 404; throw error; }
+      const balance = participantBalanceWithoutPayment(activity.participantCost, participant.payments, payment.id);
+      if (amount > balance.balance) {
+        const error = new Error(`El abono supera el saldo disponible de ${balance.balance}`); error.status = 400; throw error;
+      }
+      const updated = await tx.activityParticipantPayment.update({
+        where: { id: payment.id },
+        data: {
+          amount,
+          ...(paidAt ? { paidAt } : {}),
+          ...(req.body.observations !== undefined ? { observations: req.body.observations || null } : {})
+        }
+      });
+      return { payment: updated, previous: payment };
+    }, { isolationLevel: "Serializable" });
+    await audit(req, "UPDATE", "activity_participant_payment", result.payment.id, {
+      activityId: req.params.id, memberId: req.params.memberId,
+      amount: String(result.payment.amount), paidAt: result.payment.paidAt.toISOString(),
+      observations: result.payment.observations,
+      previous: {
+        amount: String(result.previous.amount), paidAt: result.previous.paidAt.toISOString(),
+        observations: result.previous.observations
+      }
+    });
+    res.json(result.payment);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
+app.delete("/api/actividades/:id/participantes/:memberId/abonos/:paymentId", requirePermission("actividades", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    await prisma.$transaction(async (tx) => {
+      const activity = await tx.activity.findFirst({
+        where: { id: req.params.id, deletedAt: null },
+        include: {
+          vigencia: { select: { status: true } },
+          participants: {
+            where: { memberId: req.params.memberId },
+            include: { payments: { where: { id: req.params.paymentId } } }
+          }
+        }
+      });
+      if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
+      if (activity.vigencia.status !== "ABIERTA") {
+        const error = new Error("No se pueden eliminar abonos después del cierre de la vigencia"); error.status = 409; throw error;
+      }
+      const payment = activity.participants[0]?.payments[0];
+      if (!payment) { const error = new Error("Abono no encontrado"); error.status = 404; throw error; }
+      await tx.activityParticipantPayment.delete({ where: { id: payment.id } });
+      await audit(req, "DELETE", "activity_participant_payment", payment.id, {
+        activityId: req.params.id, memberId: req.params.memberId,
+        amount: String(payment.amount), paidAt: payment.paidAt.toISOString(),
+        observations: payment.observations, reason: "Eliminación individual de abono"
+      }, tx);
+    }, { isolationLevel: "Serializable" });
+    res.json({ id: req.params.paymentId });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);
@@ -3123,6 +3564,128 @@ app.get("/api/reportes", requirePermission("reportes", "consultar"), async (req,
   res.json({ items: search ? items.filter((item) => item.name.toLocaleLowerCase("es").includes(search) || item.id.includes(search)) : items });
 });
 
+app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), async (req, res, next) => {
+  try {
+    const reportId = req.params.id;
+    const format = String(req.query.format || "pdf").toLowerCase();
+    if (!["pdf", "excel", "xlsx"].includes(format)) return res.status(400).json({ error: "Formato de reporte no válido" });
+    if (!["balance", "state", "gains", "portfolio", "personal", "liquidation"].includes(reportId)) {
+      return res.status(404).json({ error: "Reporte no encontrado" });
+    }
+    if (req.user.role === "SOCIO" && ["balance", "state", "gains", "portfolio"].includes(reportId)) {
+      return res.status(403).json({ error: "No tiene permiso para descargar este reporte" });
+    }
+
+    const vigenciaId = req.query.vigenciaId || undefined;
+    const baseMemberId = req.user.role === "SOCIO" ? req.memberId : req.query.memberId || undefined;
+    const vigenciaWhere = vigenciaId ? { vigenciaId } : {};
+    let title = "Reporte financiero";
+    let columns = [];
+    let rows = [];
+
+    if (reportId === "portfolio") {
+      title = "Cartera de préstamos";
+      columns = ["Socio / prestatario", "Préstamo", "Capital prestado", "Capital pendiente", "Intereses pendientes", "Estado"];
+      const loans = await prisma.loan.findMany({
+        where: { deletedAt: null, ...vigenciaWhere },
+        include: { member: true },
+        orderBy: { date: "desc" }
+      });
+      rows = loans.map((loan) => [
+        loan.member ? `${loan.member.firstName} ${loan.member.lastName}` : loan.borrowerName,
+        loan.borrowerName,
+        Number(loan.principal),
+        Number(loan.balance),
+        Number(loan.pendingInterest),
+        loan.status
+      ]);
+    } else if (reportId === "personal") {
+      if (!baseMemberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
+      title = "Mis reportes personales";
+      columns = ["Concepto", "Valor"];
+      const [savings, loans, sales] = await Promise.all([
+        prisma.saving.aggregate({ where: { memberId: baseMemberId, deletedAt: null, ...vigenciaWhere }, _sum: { amount: true } }),
+        prisma.loan.aggregate({ where: { memberId: baseMemberId, deletedAt: null, ...vigenciaWhere }, _sum: { principal: true, balance: true, pendingInterest: true } }),
+        prisma.activitySale.findMany({ where: { memberId: baseMemberId, activity: { deletedAt: null, ...vigenciaWhere } }, include: { payments: { select: { amount: true } } } })
+      ]);
+      const raffleFees = await prisma.raffleMemberPayment.findMany({
+        where: { memberId: baseMemberId, paidAt: null, raffleMonth: vigenciaId ? { program: { vigenciaId } } : {} },
+        select: { amount: true, discountedAmount: true, annulledAt: true }
+      });
+      const salesDebt = sales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0);
+      const raffleDebt = raffleFees.reduce((sum, fee) => fee.annulledAt ? sum : sum + Math.max(0, Number(fee.amount) - Number(fee.discountedAmount)), 0);
+      rows = [
+        ["Ahorro acumulado", Number(savings._sum.amount || 0)],
+        ["Capital prestado", Number(loans._sum.principal || 0)],
+        ["Capital pendiente", Number(loans._sum.balance || 0)],
+        ["Intereses pendientes", Number(loans._sum.pendingInterest || 0)],
+        ["Ventas pendientes", roundMoney(salesDebt)],
+        ["Cuotas de rifa pendientes", roundMoney(raffleDebt)],
+        ["Total de deudas", roundMoney(Number(loans._sum.balance || 0) + Number(loans._sum.pendingInterest || 0) + salesDebt + raffleDebt)]
+      ];
+    } else if (reportId === "liquidation") {
+      title = "Liquidación anual";
+      columns = ["Socio", "Ahorros", "Ganancia actividades", "Ganancia préstamos", "Ganancia rifas", "Descuentos rifa", "Valor final"];
+      const liquidations = await prisma.liquidation.findMany({
+        where: { ...(vigenciaId ? { vigenciaId } : {}), ...(baseMemberId ? { memberId: baseMemberId } : {}) },
+        include: { member: true },
+        orderBy: { createdAt: "desc" }
+      });
+      rows = liquidations.map((liquidation) => [
+        liquidation.member ? `${liquidation.member.firstName} ${liquidation.member.lastName}` : "—",
+        Number(liquidation.savings),
+        Number(liquidation.activityGain),
+        Number(liquidation.loanGain),
+        Number(liquidation.raffleGain),
+        Number(liquidation.raffleFeesDiscounted),
+        Number(liquidation.finalAmount)
+      ]);
+    } else {
+      title = reportId === "balance" ? "Balance general" : reportId === "state" ? "Estado financiero" : "Ganancias por vigencia";
+      columns = ["Concepto", "Valor"];
+      const where = vigenciaId ? { vigenciaId } : {};
+      const memberWhere = baseMemberId ? { memberId: baseMemberId } : {};
+      const [savings, loans, liquidations] = await Promise.all([
+        prisma.saving.aggregate({ where: { deletedAt: null, ...where, ...memberWhere }, _sum: { amount: true } }),
+        prisma.loan.aggregate({ where: { deletedAt: null, ...where, ...memberWhere }, _sum: { principal: true, balance: true, pendingInterest: true, generatedInterest: true } }),
+        prisma.liquidation.aggregate({ where: { ...where, ...memberWhere }, _sum: { finalAmount: true } })
+      ]);
+      rows = [
+        ["Ahorros", Number(savings._sum.amount || 0)],
+        ["Capital prestado", Number(loans._sum.principal || 0)],
+        ["Capital pendiente", Number(loans._sum.balance || 0)],
+        ["Intereses pendientes", Number(loans._sum.pendingInterest || 0)],
+        ["Intereses generados", Number(loans._sum.generatedInterest || 0)],
+        ["Liquidado", Number(liquidations._sum.finalAmount || 0)]
+      ];
+    }
+
+    if (format === "excel" || format === "xlsx") {
+      const sheet = XLSX.utils.aoa_to_sheet([[title], columns, ...rows]);
+      sheet["!cols"] = columns.map((column) => ({ wch: Math.max(column.length + 2, 18) }));
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, sheet, "Reporte");
+      const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "buffer" });
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", `attachment; filename="${reportId}-${vigenciaId || "general"}.xlsx"`);
+      return res.send(buffer);
+    }
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${reportId}-${vigenciaId || "general"}.pdf"`);
+    const doc = new PDFDocument({ margin: 50 });
+    doc.pipe(res);
+    doc.fontSize(18).text(title, { align: "center" });
+    doc.moveDown();
+    doc.fontSize(10);
+    for (const row of [columns, ...rows]) {
+      doc.text(row.map((value) => typeof value === "number" ? value.toLocaleString("es-CO") : String(value)).join("  |  "), { width: 500 });
+      doc.moveDown(0.35);
+    }
+    doc.end();
+  } catch (error) { next(error); }
+});
+
 app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res, next) => {
   try {
     const vigenciaId = req.query.vigenciaId;
@@ -3167,7 +3730,8 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
         totalPrestado: loans._sum.principal || 0,
         carteraPendiente: loans._sum.balance || 0,
         deudasPendientes: roundMoney(Number(loans._sum.balance || 0) + Number(loans._sum.pendingInterest || 0)
-          + sales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0)),
+          + sales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0)
+          + raffleEntries.reduce((sum, entry) => entry.annulledAt ? sum : sum + Math.max(0, Number(entry.amount) - Number(entry.discountedAmount || 0)), 0)),
         numeroRifa: member?.raffleNumber || null,
         gananciasPropias: liquidation ? roundMoney(Number(liquidation.activityGain) + Number(liquidation.loanGain) + Number(liquidation.raffleGain)) : null,
         valorProyectadoLiquidacion: liquidation?.finalAmount ?? null,
@@ -3199,7 +3763,7 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
       prisma.loan.aggregate({ where: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) }, _sum: { principal: true, balance: true, pendingInterest: true, generatedInterest: true } }),
       prisma.member.count({ where: memberWhere })
     ]);
-    const [paidCapital, collectedInterest, activeLoans, completedLoans, activities, activitySales, monthlyRaffleGains, legacyRaffleGains, legacyWinnerPrizes, closedAmounts] = await Promise.all([
+    const [paidCapital, collectedInterest, activeLoans, completedLoans, activities, activitySales, raffleFees, monthlyRaffleGains, legacyRaffleGains, legacyWinnerPrizes, closedAmounts] = await Promise.all([
       prisma.loanPayment.aggregate({ where: { annulledAt: null, loan: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } }, _sum: { principal: true } }),
       prisma.loanPayment.aggregate({ where: { annulledAt: null, loan: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } }, _sum: { interest: true } }),
       prisma.loan.count({ where: { ... (vigenciaId ? { vigenciaId } : {}), deletedAt: null, status: "ACTIVO" } }),
@@ -3211,6 +3775,10 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
       prisma.activitySale.findMany({
         where: { activity: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } },
         include: { payments: { select: { amount: true } } }
+      }),
+      prisma.raffleMemberPayment.findMany({
+        where: { paidAt: null, annulledAt: null, raffleMonth: vigenciaId ? { program: { vigenciaId } } : {} },
+        select: { amount: true, discountedAmount: true }
       }),
       prisma.raffleProgramDistribution.aggregate({
         where: { type: { in: ["SOCIO", "GANADOR"] }, raffleMonth: { finalizedAt: { not: null }, program: { ...(vigenciaId ? { vigenciaId } : {}), vigencia: { deletedAt: null } } } },
@@ -3231,7 +3799,8 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
       totalPrestado: loans._sum.principal || 0,
       carteraPendiente: loans._sum.balance || 0,
       deudasPendientes: roundMoney(Number(loans._sum.balance || 0) + Number(loans._sum.pendingInterest || 0)
-        + activitySales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0)),
+        + activitySales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0)
+        + raffleFees.reduce((sum, fee) => sum + Math.max(0, Number(fee.amount) - Number(fee.discountedAmount || 0)), 0)),
       capitalRecuperado: paidCapital._sum.principal || 0,
       interesesPendientes: loans._sum.pendingInterest || 0,
       interesesRecaudados: collectedInterest._sum.interest || 0,
@@ -3438,4 +4007,4 @@ cron.schedule("0 2 * * *", () => {
   updateRuleStatuses().catch((error) => console.error("No fue posible actualizar los estados de reglas:", error));
 });
 
-app.listen(port, () => console.log(`La Natillera de Lili API listening on http://localhost:${port}`));
+app.listen(port, () => console.log(`Ahorro Navideño API listening on http://localhost:${port}`));

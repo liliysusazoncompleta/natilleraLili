@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  canPublishRules, modificationWindow, normalizePdfFileName, rulesStatus,
-  validateConsultationContact, validatePdfBuffer, validateRulesMetadata
+  canPublishRules, modificationWindow, rulesContent, rulesStatus,
+  validateConsultationContact, validateRulesMetadata
 } from "./rules-policy.js";
 
 test("the modification period includes the start date and expires after 30 calendar days", () => {
@@ -27,32 +27,27 @@ test("a draft remains publishable after its modification window expires when req
   const startDate = "2026-01-15T00:00:00.000Z";
   const now = new Date("2026-03-01T00:00:00.000Z");
   assert.equal(modificationWindow(startDate, now).canModify, false);
-  assert.equal(canPublishRules({ hasPdf: true, activeContactCount: 1 }), true);
-  assert.equal(canPublishRules({ hasPdf: false, activeContactCount: 1 }), false);
-  assert.equal(canPublishRules({ hasPdf: true, activeContactCount: 0 }), false);
+  assert.equal(canPublishRules({ hasContent: true, activeContactCount: 1 }), true);
+  assert.equal(canPublishRules({ hasContent: false, activeContactCount: 1 }), false);
+  assert.equal(canPublishRules({ hasContent: true, activeContactCount: 0 }), false);
 });
 
 test("rules metadata and administrator consultation contacts are validated", () => {
-  assert.deepEqual(validateRulesMetadata({ title: " Reglamento 2026 ", description: " Reglas " }), {
-    title: "Reglamento 2026", description: "Reglas"
+  assert.deepEqual(validateRulesMetadata({ title: " Reglamento 2026 ", description: " Reglas ", content: " Normas " }), {
+    title: "Reglamento 2026", description: "Reglas", content: "Reglas"
   });
+  assert.deepEqual(validateRulesMetadata({ title: "Reglamento 2026", description: " Texto oficial " }), {
+    title: "Reglamento 2026", description: "Texto oficial", content: "Texto oficial"
+  });
+  assert.equal(rulesContent({ description: "Reglas oficiales", content: "" }), "Reglas oficiales");
+  assert.equal(rulesContent({ description: "Texto oficial", content: "Contenido legado" }), "Texto oficial");
   assert.throws(() => validateRulesMetadata({ title: " ", description: "" }), /El título es obligatorio/);
+  assert.doesNotThrow(() => validateRulesMetadata({ title: "Reglas", description: "" }));
+  assert.throws(() => validateRulesMetadata({ title: "Reglas", description: "x".repeat(100001) }), /100.000 caracteres/);
+  assert.throws(() => validateRulesMetadata({ title: "Reglas", description: "", content: "x".repeat(100001) }), /100.000 caracteres/);
   assert.equal(validateConsultationContact({
     contactType: "PRINCIPAL", jobTitle: "Coordinadora", phone: "3001234567",
     city: "Medellín", department: "Antioquia", hours: "L-V 9 a 5"
   }).contactType, "PRINCIPAL");
   assert.throws(() => validateConsultationContact({ contactType: "OTRO" }), /tipo de contacto/);
-});
-
-test("PDF upload validates file signature, size, EOF and filename extension", () => {
-  assert.equal(validatePdfBuffer(Buffer.from("%PDF-1.7\n%%EOF")).length, 14);
-  assert.throws(() => validatePdfBuffer(Buffer.from("<html>%%EOF")), /firma PDF/);
-  assert.throws(() => validatePdfBuffer(Buffer.from("%PDF-1.7")), /incompleto/);
-  const maximumSizePdf = Buffer.alloc(15 * 1024 * 1024, 0x20);
-  maximumSizePdf.write("%PDF-1.7\n");
-  maximumSizePdf.write("%%EOF", maximumSizePdf.length - 5);
-  assert.equal(validatePdfBuffer(maximumSizePdf).length, 15 * 1024 * 1024);
-  assert.throws(() => validatePdfBuffer(Buffer.concat([maximumSizePdf, Buffer.from(" ")])), /15 MB/);
-  assert.equal(normalizePdfFileName("Reglas 2026.pdf"), "Reglas 2026.pdf");
-  assert.throws(() => normalizePdfFileName("../rules.txt"), /terminar en .pdf/);
 });

@@ -29,3 +29,8 @@ test("date input conversion preserves the entered calendar day", () => {
   assert.equal(dateInputValue("not a date"), "");
   assert.match(todayDateInputValue(), /^\d{4}-\d{2}-\d{2}$/);
 });
+
+test("date input conversion supports the local calendar day for payment timestamps", () => {
+  assert.equal(dateInputValue("2026-11-29T04:30:00.000Z", "America/Bogota"), "2026-11-28");
+  assert.equal(dateInputValue("2026-11-29T05:30:00.000Z", "America/Bogota"), "2026-11-29");
+});

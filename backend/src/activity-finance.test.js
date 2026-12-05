@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { allocateInitialSalePayment, calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
 
 test("activity gains are restricted to participants and allocated by their savings", () => {
   const gains = calculateActivityGains({
@@ -52,6 +52,20 @@ test("participant payment balance supports partial installments and cannot becom
     amountDue: 50,
     amountPaid: 55,
     balance: 0
+  });
+});
+
+test("editing a payment validates the available balance without counting the old payment", () => {
+  const payments = [{ id: "first", amount: "30.00" }, { id: "second", amount: "20.00" }];
+  assert.deepEqual(participantBalanceWithoutPayment(100, payments, "first"), {
+    amountDue: 100,
+    amountPaid: 20,
+    balance: 80
+  });
+  assert.deepEqual(participantBalanceWithoutPayment(100, payments, "second"), {
+    amountDue: 100,
+    amountPaid: 30,
+    balance: 70
   });
 });
 
@@ -117,4 +131,18 @@ test("sale snapshots catalog values, preserves prior prices and rejects excess p
   assert.deepEqual(sale, { product: "Rifa", quantity: 3, unitCost: "2.00", unitPrice: "5.00" });
   assert.deepEqual(calculateSaleTotals(sale), { cost: 6, price: 15 });
   assert.throws(() => snapshotSaleProduct(product, 1, 10), /abono supera/);
+});
+
+test("sale snapshots allow a custom unit price", () => {
+  const sale = snapshotSaleProduct({ name: "Rifa", unitCost: "2.00", unitPrice: "5.00" }, 3, 0, 4.25);
+  assert.deepEqual(sale, { product: "Rifa", quantity: 3, unitCost: "2.00", unitPrice: 4.25 });
+  assert.deepEqual(calculateSaleTotals(sale), { cost: 6, price: 12.75 });
+});
+
+test("initial sale payment is allocated across product lines in order", () => {
+  assert.deepEqual(allocateInitialSalePayment([30, 50, 20], 65), [30, 35, 0]);
+});
+
+test("initial sale payment cannot exceed the combined product total", () => {
+  assert.throws(() => allocateInitialSalePayment([30, 50], 80.01), /supera el valor total/);
 });
