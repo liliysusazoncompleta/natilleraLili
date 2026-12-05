@@ -3,9 +3,14 @@ import assert from "node:assert/strict";
 import { helpGuides, searchGuides, visibleGuides } from "./help.mjs";
 
 test("guías de socio respetan permisos y omiten operaciones administrativas", () => {
-  const guides = visibleGuides("SOCIO", { deudas: { consultar: true }, rifas: { ver: true, consultar: false } });
+  const guides = visibleGuides("SOCIO", {
+    actividades: { consultar: true },
+    deudas: { consultar: true },
+    rifas: { ver: true, consultar: false }
+  });
   assert.ok(guides.some((guide) => guide.id === "deudas"));
   assert.ok(guides.some((guide) => guide.id === "clave"));
+  assert.ok(guides.some((guide) => guide.id === "ventas-socio"));
   assert.ok(!guides.some((guide) => guide.id === "rifa-socio"));
   assert.ok(!guides.some((guide) => guide.role === "ADMINISTRADOR"));
   assert.ok(visibleGuides("SOCIO", null).every((guide) => !guide.module));

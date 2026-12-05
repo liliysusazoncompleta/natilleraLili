@@ -29,6 +29,7 @@ import {
   saveSettlement
 } from "./liquidation.js";
 import { allocateInitialSalePayment, calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { activitySalesScope } from "./activity-sales-access.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
 import { adminOnlyFieldNames, defaultFieldVisibility, filterVisibleFields, roleFieldCatalog, visibleReportColumns } from "./field-permissions.js";
@@ -1940,26 +1941,58 @@ app.put("/api/actividades/:id/productos/:productId", requirePermission("activida
 
 app.get("/api/actividades/:id/ventas", requirePermission("actividades", "consultar"), async (req, res, next) => {
   try {
-    if (req.user.role === "SOCIO" && !req.memberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
+    const role = req.user.role;
+    const memberId = role === "SOCIO" ? req.memberId : null;
+    if (role === "SOCIO" && !memberId) {
+      await audit(req, "VIEW_MODULE_DENIED", "activity_sales", req.params.id, { role, module: "ventas", reason: "missing_member_profile" });
+      return res.status(403).json({ error: "Usuario sin socio vinculado" });
+    }
+    const { activityWhere, salesWhere } = activitySalesScope(role, memberId, req.params.id);
     const activity = await prisma.activity.findFirst({
-      where: {
-        id: req.params.id, deletedAt: null,
-        ...(req.user.role === "SOCIO" ? { OR: [
-          { participants: { some: { memberId: req.memberId } } },
-          { sales: { some: { memberId: req.memberId } } }
-        ] } : {})
-      }, select: { id: true }
+      where: activityWhere,
+      select: { id: true, name: true, date: true }
     });
-    if (!activity) return res.status(404).json({ error: "Actividad no encontrada" });
+    if (!activity) {
+      await audit(req, "VIEW_MODULE_DENIED", "activity_sales", req.params.id, { role, module: "ventas", reason: "activity_not_accessible" });
+      return res.status(404).json({ error: "Actividad no encontrada" });
+    }
     const sales = await prisma.activitySale.findMany({
-      where: { activityId: activity.id, ...(req.user.role === "SOCIO" ? { memberId: req.memberId } : {}) },
+      where: salesWhere,
       include: {
         member: { select: { id: true, firstName: true, lastName: true } },
         payments: { orderBy: { paidAt: "asc" }, include: { recordedBy: { select: { firstName: true, lastName: true } } } }
       }, orderBy: { createdAt: "asc" }
     });
-    res.json({ items: await applyFieldPermissions(req.user.role, "actividades", sales.map(saleWithBalance)) });
-  } catch (error) { next(error); }
+    const items = await applyFieldPermissions(role, "actividades", sales.map((sale) => ({
+      ...saleWithBalance(sale),
+      date: sale.createdAt
+    })));
+    const summary = items.reduce((result, sale) => ({
+      totalPurchases: result.totalPurchases + Number(sale.amountDue || 0),
+      totalPending: result.totalPending + Number(sale.balance || 0),
+      purchaseCount: result.purchaseCount + 1
+    }), { totalPurchases: 0, totalPending: 0, purchaseCount: 0 });
+    await audit(req, "VIEW_MODULE", "activity_sales", activity.id, {
+      role,
+      module: "ventas",
+      accessedAt: new Date().toISOString(),
+      recordCount: items.length,
+      ...(role === "SOCIO" ? { memberId } : {})
+    });
+    res.json({ items, summary });
+  } catch (error) {
+    try {
+      await audit(req, "VIEW_MODULE_ERROR", "activity_sales", req.params.id, {
+        role: req.user?.role || "DESCONOCIDO",
+        module: "ventas",
+        occurredAt: new Date().toISOString(),
+        error: error.message
+      });
+    } catch (auditError) {
+      console.error("No fue posible auditar el error al consultar ventas:", auditError);
+    }
+    next(error);
+  }
 });
 
 app.post("/api/actividades/:id/ventas", requirePermission("actividades", "editar"), requireAdmin, requireActivityProductClient, async (req, res, next) => {
