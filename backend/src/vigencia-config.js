@@ -30,8 +30,14 @@ function parseCommissionPercent(value, label) {
   return percent;
 }
 
+function parseAllowMultipleRaffleWinners(value = false) {
+  if (value === true || value === "true") return true;
+  if (value === false || value === "false") return false;
+  throw new RangeError("Indique si se permiten múltiples ganadores de rifas");
+}
+
 export function validateVigenciaConfiguration({
-  year, collectionFrequencyDays, startDate, lastPaymentDate,
+  year, collectionFrequencyDays, startDate, lastPaymentDate, allowMultipleRaffleWinners = false,
   activityCommissionPercent = 3, loanCommissionPercent = 3, raffleCommissionPercent = 3
 }) {
   const numericYear = Number(year);
@@ -58,6 +64,7 @@ export function validateVigenciaConfiguration({
     lastPaymentDate: lastPayment,
     activityCommissionPercent: parseCommissionPercent(activityCommissionPercent, "La comisión de actividades"),
     loanCommissionPercent: parseCommissionPercent(loanCommissionPercent, "La comisión de préstamos"),
-    raffleCommissionPercent: parseCommissionPercent(raffleCommissionPercent, "La comisión de rifas")
+    raffleCommissionPercent: parseCommissionPercent(raffleCommissionPercent, "La comisión de rifas"),
+    allowMultipleRaffleWinners: parseAllowMultipleRaffleWinners(allowMultipleRaffleWinners)
   };
 }
