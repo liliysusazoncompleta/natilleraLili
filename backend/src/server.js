@@ -10,7 +10,7 @@ import { Buffer } from "node:buffer";
 import cron from "node-cron";
 import swaggerUi from "swagger-ui-express";
 import PDFDocument from "pdfkit";
-import * as XLSX from "xlsx";
+import { createReportWorkbook, formatCopAmount, formatGenerationTimestamp } from "./report-format.js";
 import { PrismaClient } from "@prisma/client";
 import { createAppConfig } from "./config.js";
 import { getAppContact } from "./app-contact.js";
@@ -1409,7 +1409,7 @@ app.get("/api/ahorros", requirePermission("ahorros", "consultar"), async (req, r
     const [items, total, totals] = await Promise.all([
       prisma.saving.findMany({ where, skip: p.skip, take: p.take, orderBy: { date: "desc" }, include: { member: true, vigencia: true } }),
       prisma.saving.count({ where }),
-      prisma.saving.aggregate({ where, _sum: { amount: true } })
+      prisma.saving.aggregate({ where: { ...where, date: { lte: new Date() } }, _sum: { amount: true } })
     ]);
     res.json({ items: await applyFieldPermissions(req.user.role, "ahorros", items), total, sum: totals._sum.amount || 0, page: p.page, pageSize: p.pageSize });
   } catch (error) { next(error); }
@@ -3882,12 +3882,13 @@ app.get("/api/auditoria/permisos", requireAdmin, async (req, res, next) => {
 app.get("/api/reportes/dashboard", requirePermission("reportes", "consultar"), async (req, res, next) => {
   try {
     const baseMemberId = req.user.role === "SOCIO" ? req.memberId : null;
+    const reportDate = new Date();
     const where = {
       ...(req.query.vigenciaId ? { vigenciaId: req.query.vigenciaId } : {}),
       ...(baseMemberId ? { memberId: baseMemberId } : {})
     };
     const [savingRows, loans, liquidations] = await Promise.all([
-      prisma.saving.aggregate({ where, _sum: { amount: true } }),
+      prisma.saving.aggregate({ where: { deletedAt: null, date: { lte: reportDate }, ...where }, _sum: { amount: true } }),
       prisma.loan.aggregate({ where, _sum: { principal: true, balance: true } }),
       prisma.liquidation.aggregate({ where: { ...(req.query.vigenciaId ? { vigenciaId: req.query.vigenciaId } : {}), ...(baseMemberId ? { memberId: baseMemberId } : {}) }, _sum: { finalAmount: true } })
     ]);
@@ -3927,6 +3928,16 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
     const vigenciaId = req.query.vigenciaId || undefined;
     const baseMemberId = req.user.role === "SOCIO" ? req.memberId : req.query.memberId || undefined;
     const vigenciaWhere = vigenciaId ? { vigenciaId } : {};
+    const generatedAt = new Date();
+    const generatedAtText = formatGenerationTimestamp(generatedAt);
+    const generatingUser = await prisma.user.findUnique({
+      where: { id: req.user.sub },
+      select: { firstName: true, lastName: true, username: true, email: true }
+    });
+    if (!generatingUser) return res.status(401).json({ error: "No fue posible identificar al usuario que genera el reporte" });
+    const generatedBy = [generatingUser.firstName, generatingUser.lastName].filter(Boolean).join(" ")
+      || generatingUser.username
+      || generatingUser.email;
     let title = "Reporte financiero";
     let columns = [];
     let rows = [];
@@ -3952,7 +3963,7 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       title = "Mis reportes personales";
       columns = ["Concepto", "Valor"];
       const [savings, loans, sales] = await Promise.all([
-        prisma.saving.aggregate({ where: { memberId: baseMemberId, deletedAt: null, ...vigenciaWhere }, _sum: { amount: true } }),
+        prisma.saving.aggregate({ where: { memberId: baseMemberId, deletedAt: null, date: { lte: generatedAt }, ...vigenciaWhere }, _sum: { amount: true } }),
         prisma.loan.aggregate({ where: { memberId: baseMemberId, deletedAt: null, ...vigenciaWhere }, _sum: { principal: true, balance: true, pendingInterest: true } }),
         prisma.activitySale.findMany({ where: { memberId: baseMemberId, activity: { deletedAt: null, ...vigenciaWhere } }, include: { payments: { select: { amount: true } } } })
       ]);
@@ -3994,7 +4005,7 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       const where = vigenciaId ? { vigenciaId } : {};
       const memberWhere = baseMemberId ? { memberId: baseMemberId } : {};
       const [savings, loans, liquidations] = await Promise.all([
-        prisma.saving.aggregate({ where: { deletedAt: null, ...where, ...memberWhere }, _sum: { amount: true } }),
+        prisma.saving.aggregate({ where: { deletedAt: null, ...where, ...memberWhere, date: { lte: generatedAt } }, _sum: { amount: true } }),
         prisma.loan.aggregate({ where: { deletedAt: null, ...where, ...memberWhere }, _sum: { principal: true, balance: true, pendingInterest: true, generatedInterest: true } }),
         prisma.liquidation.aggregate({ where: { ...where, ...memberWhere }, _sum: { finalAmount: true } })
       ]);
@@ -4009,11 +4020,7 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
     }
 
     if (format === "excel" || format === "xlsx") {
-      const sheet = XLSX.utils.aoa_to_sheet([[title], columns, ...rows]);
-      sheet["!cols"] = columns.map((column) => ({ wch: Math.max(column.length + 2, 18) }));
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, sheet, "Reporte");
-      const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "buffer" });
+      const buffer = createReportWorkbook({ title, columns, rows, generatedAt: generatedAtText, generatedBy });
       res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       res.setHeader("Content-Disposition", `attachment; filename="${reportId}-${vigenciaId || "general"}.xlsx"`);
       return res.send(buffer);
@@ -4023,13 +4030,65 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
     res.setHeader("Content-Disposition", `attachment; filename="${reportId}-${vigenciaId || "general"}.pdf"`);
     const doc = new PDFDocument({ margin: 50 });
     doc.pipe(res);
-    doc.fontSize(18).text(title, { align: "center" });
+    const left = doc.page.margins.left;
+    const width = doc.page.width - doc.page.margins.left - doc.page.margins.right;
+    const weights = columns.map((_, index) => index === 0 ? 2 : 1);
+    const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+    const columnWidths = weights.map((weight) => width * weight / totalWeight);
+    const bottom = () => doc.page.height - doc.page.margins.bottom;
+    const textForCell = (value) => typeof value === "number" ? formatCopAmount(value) : String(value ?? "");
+    const drawHeader = () => {
+      doc.font("Helvetica-Bold").fontSize(9);
+      const height = Math.max(22, ...columns.map((column, index) => doc.heightOfString(column, { width: columnWidths[index] - 8 }))) + 8;
+      const headerY = doc.y;
+      doc.fillColor("#e6f0e8").rect(left, headerY, width, height).fill();
+      let x = left;
+      columns.forEach((column, index) => {
+        doc.fillColor("#173d2a").text(column, x + 4, headerY + 4, { width: columnWidths[index] - 8, height: height - 8, align: "left" });
+        x += columnWidths[index];
+      });
+      doc.y = headerY + height;
+      doc.fillColor("#222222");
+      return height;
+    };
+    doc.font("Helvetica-Bold").fontSize(16).fillColor("#173d2a").text("AHORRO NAVIDEÑO", { align: "center" });
+    doc.moveDown(0.25);
+    doc.font("Helvetica-Bold").fontSize(13).fillColor("#222222").text(title, { align: "center" });
     doc.moveDown();
-    doc.fontSize(10);
-    for (const row of [columns, ...rows]) {
-      doc.text(row.map((value) => typeof value === "number" ? value.toLocaleString("es-CO") : String(value)).join("  |  "), { width: 500 });
-      doc.moveDown(0.35);
+    drawHeader();
+
+    for (const row of rows) {
+      const isTotal = String(row[0] ?? "").toLocaleLowerCase("es").includes("total");
+      doc.font(isTotal ? "Helvetica-Bold" : "Helvetica").fontSize(8.5);
+      const values = row.map(textForCell);
+      const height = Math.max(18, ...values.map((value, index) => doc.heightOfString(value, { width: columnWidths[index] - 8 }))) + 6;
+      if (doc.y + height > bottom()) {
+        doc.addPage();
+        drawHeader();
+        doc.font(isTotal ? "Helvetica-Bold" : "Helvetica").fontSize(8.5);
+      }
+      const rowY = doc.y;
+      let x = left;
+      values.forEach((value, index) => {
+        doc.fillColor("#222222").text(value, x + 4, rowY + 3, {
+          width: columnWidths[index] - 8,
+          height: height - 6,
+          align: typeof row[index] === "number" ? "right" : "left"
+        });
+        x += columnWidths[index];
+      });
+      doc.moveTo(left, rowY + height).lineTo(left + width, rowY + height).strokeColor("#dddddd").stroke();
+      doc.y = rowY + height;
     }
+
+    const generationSectionHeight = 75;
+    if (doc.y + generationSectionHeight > bottom()) doc.addPage();
+    doc.moveDown();
+    doc.font("Helvetica-Bold").fontSize(11).fillColor("#173d2a").text("Información de Generación");
+    doc.moveDown(0.35);
+    doc.font("Helvetica").fontSize(9).fillColor("#222222")
+      .text(`Fecha de generación: ${generatedAtText}`)
+      .text(`Usuario que generó el reporte: ${generatedBy}`);
     doc.end();
   } catch (error) { next(error); }
 });
