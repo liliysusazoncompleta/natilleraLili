@@ -17,7 +17,6 @@ import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import GavelIcon from "@mui/icons-material/Gavel";
 import { useAuthStore } from "../store";
 import { api } from "../api";
-import PiggyBankIcon from "../components/PiggyBankIcon";
 
 const width = 248;
 const links = [
@@ -71,8 +70,8 @@ export default function Layout() {
   const drawer = (
     <Box sx={{ height: "100%", overflowY: "auto", bgcolor: "primary.main", color: "white" }}>
       <Toolbar sx={{ gap: 1 }}>
-        <Avatar sx={{ bgcolor: "secondary.main", color: "primary.main", p: 0.3 }}>
-          <PiggyBankIcon sx={{ width: 32, height: 32 }} />
+        <Avatar sx={{ width: 44, height: 44, bgcolor: "secondary.main", p: 0.25 }}>
+          <Box component="img" src="/ahorro-navideno-logo.png" alt="" sx={{ width: "100%", height: "100%", objectFit: "contain" }} />
         </Avatar>
         <Typography fontWeight={800}>Ahorro Navideño</Typography>
       </Toolbar>
