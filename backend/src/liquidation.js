@@ -279,10 +279,14 @@ export function calculateSettlement({
   return { ...state, blockers: [...new Set(warnings)] };
 }
 
-export async function loadSettlement(tx, vigenciaId) {
+export async function loadSettlement(tx, vigenciaId, { allowPending = false } = {}) {
   const vigencia = await tx.vigencia.findFirst({ where: { id: vigenciaId, deletedAt: null } });
   if (!vigencia) throw Object.assign(new Error("Vigencia no encontrada"), { status: 404 });
-  if (vigencia.status === "LIQUIDADA") throw conflict("La vigencia ya fue liquidada.");
+  if (vigencia.status === "CERRADA" || (vigencia.status === "LIQUIDADA" && vigencia.closedAt)) {
+    throw conflict("No es posible modificar la liquidación porque la vigencia ya se encuentra cerrada.");
+  }
+  if (vigencia.status === "LIQUIDADA" && !allowPending) throw conflict("La vigencia ya tiene una liquidación pendiente de aprobación.");
+  if (!["ABIERTA", "LIQUIDADA"].includes(vigencia.status)) throw conflict("El estado de la vigencia no permite liquidar.");
   const [members, savings, activities, payments, loans, otherDebts, fees, monthly, monthlyRaffles, legacy, openDraws, existing] = await Promise.all([
     tx.member.findMany({ where: { vigenciaId, status: "ACTIVO", deletedAt: null }, orderBy: { id: "asc" } }),
     tx.saving.findMany({ where: { vigenciaId, deletedAt: null, date: { lte: new Date() } }, orderBy: { id: "asc" } }),
@@ -304,7 +308,9 @@ export async function loadSettlement(tx, vigenciaId) {
     tx.raffleMonth.count({ where: { program: { vigenciaId }, finalizedAt: null } }),
     tx.liquidation.count({ where: { vigenciaId } })
   ]);
-  if (existing) throw conflict("Ya existen registros de liquidación para esta vigencia; deben revisarse antes del cierre.");
+  if (existing && !(allowPending && vigencia.status === "LIQUIDADA" && !vigencia.closedAt)) {
+    throw conflict("Ya existen registros de liquidación para esta vigencia; deben revisarse antes del cierre.");
+  }
   const legacyDistributions = legacy.flatMap((raffle) => {
     if (!raffle.distributions.length && raffle.winnerId && cents(raffle.prize) && !cents(raffle.collectedAmount)) {
       return [{ id: `premio-historico-${raffle.id}`, memberId: raffle.winnerId, type: "GANADOR", amount: raffle.prize }];
@@ -346,7 +352,70 @@ export async function loadSettlement(tx, vigenciaId) {
   return { ...publicResult, fingerprint, loans, fees };
 }
 
-export async function saveSettlement(tx, settlement, userId) {
+async function createLiquidationRows(tx, settlement) {
+  for (const item of settlement.items) {
+    await tx.liquidation.create({ data: {
+      vigenciaId: settlement.vigencia.id, memberId: item.memberId, savings: item.savings,
+      activityGain: item.activityGain, loanGain: item.loanGain, raffleGain: item.raffleGain,
+      adminCommission: item.adminCommission, raffleFeesDiscounted: item.raffleFeesDiscounted,
+      debtsDiscounted: item.debtsDiscounted, finalAmount: item.finalAmount, roleSnapshot: item.roleSnapshot,
+      commissionNote: settlement.commissionNote, totalGain: item.totalGain,
+      totalDiscountsApplied: item.totalDiscountsApplied, totalPendingPayable: item.totalPendingPayable
+    } });
+  }
+}
+
+export async function saveProvisionalSettlement(tx, settlement) {
+  if (settlement.blockers.length) throw conflict(settlement.blockers.join(" "));
+  if (settlement.vigencia.status !== "ABIERTA") throw conflict("Solo se puede liquidar una vigencia abierta.");
+  await createLiquidationRows(tx, settlement);
+  const updated = await tx.vigencia.updateMany({
+    where: { id: settlement.vigencia.id, status: "ABIERTA", closedAt: null },
+    data: { status: "LIQUIDADA", closedAt: null }
+  });
+  if (updated.count !== 1) throw conflict("La vigencia cambió durante la liquidación.");
+}
+
+const settlementFields = [
+  "savings", "activityGain", "loanGain", "raffleGain", "adminCommission",
+  "raffleFeesDiscounted", "debtsDiscounted", "finalAmount", "totalGain",
+  "totalDiscountsApplied", "totalPendingPayable"
+];
+
+export function assertSettlementMatches(records, settlement) {
+  if (records.length !== settlement.items.length) throw conflict("La liquidación guardada está incompleta; reabra y genere nuevamente la liquidación.");
+  const savedByMember = new Map(records.map((record) => [record.memberId, record]));
+  for (const item of settlement.items) {
+    const saved = savedByMember.get(item.memberId);
+    if (!saved || settlementFields.some((field) => cents(saved[field]) !== cents(item[field]))) {
+      throw conflict("La liquidación guardada no coincide con los saldos actuales; reabra y genere nuevamente la liquidación.");
+    }
+  }
+  return true;
+}
+
+export async function reopenSettlement(tx, vigenciaId) {
+  const vigencia = await tx.vigencia.findFirst({ where: { id: vigenciaId, deletedAt: null } });
+  if (!vigencia) throw Object.assign(new Error("Vigencia no encontrada"), { status: 404 });
+  if (vigencia.status === "CERRADA" || (vigencia.status === "LIQUIDADA" && vigencia.closedAt)) {
+    throw conflict("No es posible reabrir la liquidación porque la vigencia ya se encuentra cerrada.");
+  }
+  if (vigencia.status !== "LIQUIDADA") throw conflict("Solo se puede reabrir una liquidación pendiente de aprobación.");
+  const records = await tx.liquidation.count({ where: { vigenciaId } });
+  if (!records) throw conflict("No existe una liquidación registrada para reabrir.");
+  await tx.liquidation.deleteMany({ where: { vigenciaId } });
+  const updated = await tx.vigencia.updateMany({
+    where: { id: vigenciaId, status: "LIQUIDADA", closedAt: null },
+    data: { status: "ABIERTA", closedAt: null }
+  });
+  if (updated.count !== 1) throw conflict("La vigencia cambió durante la reapertura.");
+  return { vigencia, recordCount: records, status: "ABIERTA" };
+}
+
+export async function saveSettlement(tx, settlement, userId, {
+  persistLiquidations = true,
+  targetStatus = "CERRADA"
+} = {}) {
   if (settlement.blockers.length) throw conflict(settlement.blockers.join(" "));
   const now = new Date();
   for (const item of settlement.items) {
@@ -377,14 +446,16 @@ export async function saveSettlement(tx, settlement, userId) {
         observations: `Descuento automático en liquidación de vigencia ${settlement.vigencia.year}`, recordedBy: userId
       } });
     }
-    await tx.liquidation.create({ data: {
-      vigenciaId: settlement.vigencia.id, memberId: item.memberId, savings: item.savings,
-      activityGain: item.activityGain, loanGain: item.loanGain, raffleGain: item.raffleGain,
-      adminCommission: item.adminCommission, raffleFeesDiscounted: item.raffleFeesDiscounted,
-      debtsDiscounted: item.debtsDiscounted, finalAmount: item.finalAmount, roleSnapshot: item.roleSnapshot,
-      commissionNote: settlement.commissionNote, totalGain: item.totalGain,
-      totalDiscountsApplied: item.totalDiscountsApplied, totalPendingPayable: item.totalPendingPayable
-    } });
+    if (persistLiquidations) {
+      await tx.liquidation.create({ data: {
+        vigenciaId: settlement.vigencia.id, memberId: item.memberId, savings: item.savings,
+        activityGain: item.activityGain, loanGain: item.loanGain, raffleGain: item.raffleGain,
+        adminCommission: item.adminCommission, raffleFeesDiscounted: item.raffleFeesDiscounted,
+        debtsDiscounted: item.debtsDiscounted, finalAmount: item.finalAmount, roleSnapshot: item.roleSnapshot,
+        commissionNote: settlement.commissionNote, totalGain: item.totalGain,
+        totalDiscountsApplied: item.totalDiscountsApplied, totalPendingPayable: item.totalPendingPayable
+      } });
+    }
     for (const payment of item.activityPayments) {
       await tx.activityParticipantPayment.create({ data: {
         activityId: payment.activityId,
@@ -410,6 +481,9 @@ export async function saveSettlement(tx, settlement, userId) {
       if (changed.count !== 1) throw conflict("Una obligación pendiente cambió durante la liquidación.");
     }
   }
-  const closed = await tx.vigencia.updateMany({ where: { id: settlement.vigencia.id, status: settlement.vigencia.status }, data: { status: "LIQUIDADA", closedAt: now } });
+  const closed = await tx.vigencia.updateMany({
+    where: { id: settlement.vigencia.id, status: settlement.vigencia.status, closedAt: null },
+    data: { status: targetStatus, closedAt: targetStatus === "CERRADA" ? now : null }
+  });
   if (closed.count !== 1) throw conflict("La vigencia cambió durante la liquidación.");
 }

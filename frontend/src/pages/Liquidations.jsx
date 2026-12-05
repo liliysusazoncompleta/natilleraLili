@@ -52,7 +52,13 @@ export default function Liquidations() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [confirm, setConfirm] = useState(false);
+  const [reopenConfirm, setReopenConfirm] = useState(false);
+  const [reopenReason, setReopenReason] = useState("");
+  const [downloading, setDownloading] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const selectedVigencia = vigencias.find((vigencia) => vigencia.id === vigenciaId);
+  const isPendingApproval = selectedVigencia?.status === "LIQUIDADA" && !selectedVigencia.closedAt;
+  const isClosed = selectedVigencia?.status === "CERRADA" || (selectedVigencia?.status === "LIQUIDADA" && Boolean(selectedVigencia.closedAt));
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -82,20 +88,71 @@ export default function Liquidations() {
     } finally { setBusy(false); }
   }
 
+  async function liquidateVigencia() {
+    setConfirm(false);
+    setBusy(true);
+    setError("");
+    try {
+      const { data } = await api.post(`/liquidaciones/${vigenciaId}`, { fingerprint: preview.fingerprint });
+      setPreview(data);
+      setMessage("Liquidación generada. La vigencia permanece pendiente de aprobación; todavía no se han aplicado los movimientos contables.");
+      setRefresh((value) => value + 1);
+    } catch (err) {
+      setPreview(null);
+      setError(err.response?.data?.error || "No fue posible generar la liquidación. Consulte nuevamente el estado antes de reintentar.");
+      setRefresh((value) => value + 1);
+    } finally { setBusy(false); }
+  }
+
   async function closeVigencia() {
     setConfirm(false);
     setBusy(true);
     setError("");
     try {
-      await api.post(`/liquidaciones/${vigenciaId}`, { fingerprint: preview.fingerprint });
+      await api.post(`/liquidaciones/${vigenciaId}/cerrar`);
       setPreview(null);
-      setMessage("Liquidación registrada y vigencia cerrada.");
+      setMessage("Vigencia cerrada correctamente. No se pueden registrar nuevos movimientos.");
       setRefresh((value) => value + 1);
     } catch (err) {
-      setPreview(null);
-      setError(err.response?.data?.error || "No fue posible confirmar la liquidación. Consulte nuevamente el estado antes de reintentar.");
+      setError(err.response?.data?.error || "No fue posible cerrar la vigencia. Consulte nuevamente el estado antes de reintentar.");
       setRefresh((value) => value + 1);
     } finally { setBusy(false); }
+  }
+
+  async function reopenLiquidation() {
+    setReopenConfirm(false);
+    setBusy(true);
+    setError("");
+    try {
+      await api.post(`/liquidaciones/${vigenciaId}/reabrir`, { reason: reopenReason });
+      setPreview(null);
+      setReopenReason("");
+      setMessage("Liquidación reabierta. Corrija los movimientos y vuelva a calcularla.");
+      setRefresh((value) => value + 1);
+    } catch (err) {
+      setError(err.response?.data?.error || "No fue posible reabrir la liquidación.");
+    } finally { setBusy(false); }
+  }
+
+  async function downloadPreview(format) {
+    setDownloading(format);
+    setError("");
+    try {
+      const response = await api.get(`/liquidaciones/${vigenciaId}/preview/export`, {
+        params: { format },
+        responseType: "blob"
+      });
+      const url = URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `liquidacion-${preview.vigencia.year}-vista-previa.${format === "excel" ? "xlsx" : "pdf"}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.response?.data?.error || "No fue posible descargar la vista previa.");
+    } finally { setDownloading(""); }
   }
 
   const historyColumns = historyGroups.flatMap((group) => group.columns)
@@ -110,15 +167,28 @@ export default function Liquidations() {
         <TextField select label="Vigencia" value={vigenciaId} sx={{ minWidth: 180 }} onChange={(event) => {
           setVigenciaId(event.target.value); setPreview(null); setPage(0); setError(""); setMessage("");
         }}>
-          {vigencias.map((vigencia) => <MenuItem key={vigencia.id} value={vigencia.id}>{vigencia.year} — {vigencia.status}</MenuItem>)}
+          {vigencias.map((vigencia) => <MenuItem key={vigencia.id} value={vigencia.id}>
+            {vigencia.year} — {vigencia.status === "LIQUIDADA" ? (vigencia.closedAt ? "CERRADA" : "PENDIENTE DE APROBACIÓN") : vigencia.status}
+          </MenuItem>)}
         </TextField>
-        <Button variant="outlined" disabled={!vigenciaId || busy} onClick={loadPreview}>Calcular vista previa</Button>
+        <Button variant="outlined" disabled={!vigenciaId || busy || isClosed} onClick={loadPreview}>Calcular vista previa</Button>
+        {isPendingApproval && <Button variant="outlined" color="warning" disabled={busy} onClick={() => setReopenConfirm(true)}>
+          Reabrir liquidación
+        </Button>}
+        {isPendingApproval && <Button
+          variant="contained"
+          color="error"
+          disabled={busy || !preview || preview.blockers.length > 0}
+          onClick={() => setConfirm(true)}
+        >Cerrar vigencia</Button>}
         {busy && <CircularProgress size={24} />}
       </Box>
       {preview && <>
         <Alert severity="info" sx={{ mb: 2 }}>
-          Esta es una estimación; no se han aplicado descuentos ni cerrado la vigencia. Se actualizan los intereses causados hasta la fecha.
-          Se compensarán las cuotas de rifas, préstamos, actividades y ventas con el saldo disponible; cualquier saldo no cubierto permanecerá pendiente.
+          {isPendingApproval
+            ? "Liquidación pendiente de aprobación. No se han aplicado descuentos ni cerrado definitivamente la vigencia."
+            : "Esta es una estimación; no se han aplicado descuentos ni cerrado la vigencia. Se actualizan los intereses causados hasta la fecha."}
+          {" "}Al confirmar el cierre definitivo se compensarán las cuotas de rifas, préstamos, actividades y ventas con el saldo disponible; cualquier saldo no cubierto permanecerá pendiente.
         </Alert>
         {preview.notices.map((notice) => <Alert key={notice} severity="warning" sx={{ mb: 1 }}>{notice}</Alert>)}
         {preview.blockers.map((blocker) => <Alert key={blocker} severity="error" sx={{ mb: 1 }}>{blocker}</Alert>)}
@@ -144,9 +214,19 @@ export default function Liquidations() {
           </Table>
         </Card>
         <Alert severity="info" sx={{ mb: 2 }}>{preview.commissionNote}</Alert>
-        <Button sx={{ my: 2 }} variant="contained" color="error" disabled={busy || preview.blockers.length > 0} onClick={() => setConfirm(true)}>
-          Liquidar y cerrar vigencia
-        </Button>
+        <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", my: 2 }}>
+          <Button variant="outlined" disabled={Boolean(downloading)} onClick={() => downloadPreview("pdf")}>
+            {downloading === "pdf" ? "Preparando PDF..." : "Descargar vista previa PDF"}
+          </Button>
+          <Button variant="outlined" disabled={Boolean(downloading)} onClick={() => downloadPreview("excel")}>
+            {downloading === "excel" ? "Preparando Excel..." : "Descargar vista previa Excel"}
+          </Button>
+          {selectedVigencia?.status === "ABIERTA" && <Button
+            variant="contained"
+            disabled={busy || preview.blockers.length > 0}
+            onClick={() => setConfirm(true)}
+          >Liquidar vigencia</Button>}
+        </Box>
       </>}
     </>}
     <Typography variant="h6" sx={{ mt: 3, mb: 1 }}>Liquidaciones registradas</Typography>
@@ -186,9 +266,37 @@ export default function Liquidations() {
       <TablePagination component="div" count={history.total} page={page} rowsPerPage={20} rowsPerPageOptions={[20]} onPageChange={(_, value) => setPage(value)} labelDisplayedRows={({ from, to, count }) => `${from}–${to} de ${count}`} />
     </Card>
     <Dialog open={confirm} onClose={() => setConfirm(false)}>
-      <DialogTitle>Confirmar liquidación</DialogTitle>
-      <DialogContent>Se registrarán los descuentos y se cerrará la vigencia {preview?.vigencia.year}. Esta operación no se puede deshacer desde la aplicación.</DialogContent>
-      <DialogActions><Button onClick={() => setConfirm(false)}>Cancelar</Button><Button color="error" onClick={closeVigencia}>Confirmar cierre</Button></DialogActions>
+      <DialogTitle>{isPendingApproval ? "¿Está seguro de cerrar la vigencia?" : "Confirmar liquidación"}</DialogTitle>
+      <DialogContent>{isPendingApproval
+        ? `Se aplicarán los movimientos contables de la liquidación y se cerrará definitivamente la vigencia ${selectedVigencia?.year}.`
+        : `Se generará la liquidación de ${selectedVigencia?.year} para revisión. La vigencia no se cerrará y no se aplicarán movimientos contables.`}</DialogContent>
+      <DialogActions>
+        <Button onClick={() => setConfirm(false)}>Cancelar</Button>
+        <Button color={isPendingApproval ? "error" : "primary"} onClick={isPendingApproval ? closeVigencia : liquidateVigencia}>
+          {isPendingApproval ? "Confirmar Cierre" : "Liquidar Vigencia"}
+        </Button>
+      </DialogActions>
+    </Dialog>
+    <Dialog open={reopenConfirm} onClose={() => setReopenConfirm(false)} fullWidth maxWidth="sm">
+      <DialogTitle>Reabrir liquidación</DialogTitle>
+      <DialogContent>
+        <Typography sx={{ mb: 2 }}>La vigencia volverá a estado abierta. La liquidación provisional se eliminará para que pueda corregir los movimientos y calcularla nuevamente.</Typography>
+        <TextField
+          autoFocus
+          fullWidth
+          multiline
+          minRows={2}
+          label="Motivo de reapertura"
+          value={reopenReason}
+          onChange={(event) => setReopenReason(event.target.value)}
+          inputProps={{ maxLength: 500 }}
+          helperText={`${reopenReason.trim().length}/500`}
+        />
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setReopenConfirm(false)}>Cancelar</Button>
+        <Button color="warning" disabled={reopenReason.trim().length < 5 || busy} onClick={reopenLiquidation}>Confirmar reapertura</Button>
+      </DialogActions>
     </Dialog>
   </Box>;
 }

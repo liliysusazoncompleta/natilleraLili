@@ -1,5 +1,6 @@
-import { lazy, Suspense } from "react";
+import { Component, lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { Alert, Box, Button, Typography } from "@mui/material";
 import { useAuthStore } from "./store";
 
 const Login = lazy(() => import("./pages/Login"));
@@ -28,7 +29,32 @@ function AdminOnly({ children }) {
   return user?.role === "ADMINISTRADOR" ? children : <Navigate to="/dashboard" replace />;
 }
 
-export default function App() {
+class AppErrorBoundary extends Component {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error, info) {
+    console.error("No fue posible renderizar la pantalla:", error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <Box role="alert" sx={{ maxWidth: 640, mx: "auto", mt: 8, p: 3 }}>
+          <Alert severity="error">No fue posible cargar la información. Intente nuevamente o contacte al administrador.</Alert>
+          <Typography sx={{ mt: 2 }}>La pantalla no pudo mostrarse correctamente.</Typography>
+          <Button sx={{ mt: 2 }} variant="contained" onClick={() => window.location.reload()}>Reintentar</Button>
+        </Box>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function AppRoutes() {
   return (
     <Suspense fallback={<div role="status" aria-live="polite">Cargando módulo...</div>}>
       <Routes>
@@ -44,14 +70,14 @@ export default function App() {
           <Route path="configuracion/permisos" element={<AdminOnly><Permissions /></AdminOnly>} />
           <Route path="ahorros" element={<SimpleModule title="Ahorros" endpoint="/ahorros" fields={[
           { name: "memberId", label: "Socio", optionsFrom: "/socios", optionLabel: (item) => `${item.firstName} ${item.lastName}` },
-          { name: "vigenciaId", label: "Vigencia", optionsFrom: "/vigencias", optionLabel: (item) => String(item.year) },
+          { name: "vigenciaId", label: "Año de Vigencia", optionsFrom: "/vigencias", optionLabel: (item) => String(item.year) },
           { name: "amount", label: "Monto", type: "number" },
           { name: "date", label: "Fecha", type: "date" },
           { name: "observation", label: "Observación", required: false }
         ]} filterConfig={[
           { name: "search", label: "Buscar socio u observación" },
           { name: "memberId", label: "Socio", optionsFrom: "/socios", optionLabel: (item) => `${item.firstName} ${item.lastName}` },
-          { name: "vigenciaId", label: "Vigencia", optionsFrom: "/vigencias", optionLabel: (item) => String(item.year) }
+          { name: "vigenciaId", label: "Año de Vigencia", optionsFrom: "/vigencias", optionLabel: (item) => String(item.year) }
           ]} />} />
           <Route path="prestamos" element={<SimpleModule title="Préstamos" endpoint="/prestamos" fields={[
           { name: "type", label: "Tipo de deudor", defaultValue: "SOCIO", choices: [{ value: "SOCIO", label: "Socio" }, { value: "PARTICULAR", label: "Particular" }] },
@@ -105,4 +131,8 @@ export default function App() {
       </Routes>
     </Suspense>
   );
+}
+
+export default function App() {
+  return <AppErrorBoundary><AppRoutes /></AppErrorBoundary>;
 }

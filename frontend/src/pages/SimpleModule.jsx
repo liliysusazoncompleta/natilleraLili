@@ -20,22 +20,46 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
   const [form, setForm] = useState({});
   const [options, setOptions] = useState({});
   const [optionsError, setOptionsError] = useState("");
+  const [filterOptionsErrors, setFilterOptionsErrors] = useState({});
   const [latestSaving, setLatestSaving] = useState(null);
   const [savingTotal, setSavingTotal] = useState(null);
+  const [savingCount, setSavingCount] = useState(null);
   const [savingRefreshVersion, setSavingRefreshVersion] = useState(0);
   const [filters, setFilters] = useState(Object.fromEntries(filterConfig.map((filter) => [filter.name, ""])));
   const [filterOptions, setFilterOptions] = useState({});
+  const visibleFilterConfig = filterConfig.filter((filter) =>
+    !(endpoint === "/ahorros" && user?.role === "SOCIO" && filter.name === "memberId")
+  );
 
   async function load() {
     setLoading(true);
     setError("");
+    if (endpoint === "/ahorros") {
+      setSavingTotal({ status: "loading" });
+      setSavingCount(null);
+    }
     try {
       const params = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
       params.pageSize = 100;
       const { data } = await api.get(endpoint, { params });
       setItems(Array.isArray(data.items) ? data.items : []);
+      if (endpoint === "/ahorros") {
+        setSavingCount(Number(data.total || 0));
+        setSavingTotal(data.sum === undefined || data.sum === null
+          ? { status: "error", message: "No fue posible cargar el total ahorrado para la vigencia seleccionada." }
+          : { status: "loaded", amount: Number(data.sum) });
+      }
     } catch (err) {
-      setError(err.response?.status === 404 ? "" : err.response?.data?.error || `No fue posible cargar ${title.toLowerCase()}`);
+      const message = err.response?.status === 404
+        ? ""
+        : endpoint === "/ahorros"
+          ? err.response?.data?.error || "No fue posible cargar la información de la vigencia seleccionada. Intente nuevamente o contacte al administrador."
+          : err.response?.data?.error || `No fue posible cargar ${title.toLowerCase()}`;
+      setItems([]);
+      setError(message);
+      if (endpoint === "/ahorros") {
+        setSavingTotal({ status: "error", message });
+      }
     } finally {
       setLoading(false);
     }
@@ -72,6 +96,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
   }, [endpoint]);
 
   useEffect(() => {
+    if (user?.role !== "ADMINISTRADOR") return undefined;
     const fieldsWithOptions = fields.filter((field) => field.optionsFrom);
     if (!fieldsWithOptions.length) return;
 
@@ -94,18 +119,49 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
     })).then((entries) => { setOptions(Object.fromEntries(entries)); setOptionsError(""); }).catch((err) => {
       setOptionsError(err.response?.data?.error || err.message || "No fue posible cargar las opciones del formulario");
     });
-  }, [endpoint]);
+  }, [endpoint, user?.role]);
 
   useEffect(() => {
-    const dynamicFilters = filterConfig.filter((filter) => filter.optionsFrom);
+    const dynamicFilters = visibleFilterConfig.filter((filter) => filter.optionsFrom);
+    let active = true;
     Promise.all(dynamicFilters.map(async (filter) => {
-      const { data } = await api.get(filter.optionsFrom, { params: { pageSize: 100 } });
-      return [filter.name, (data.items || []).map((item) => ({
-        value: item.id,
-        label: filter.optionLabel ? filter.optionLabel(item) : String(item.year || item.name || "")
-      }))];
-    })).then((entries) => setFilterOptions(Object.fromEntries(entries))).catch(() => setFilterOptions({}));
-  }, [endpoint, JSON.stringify(filterConfig)]);
+      const source = endpoint === "/ahorros" && user?.role === "SOCIO" && filter.name === "vigenciaId"
+        ? "/ahorros/vigencias"
+        : filter.optionsFrom;
+      try {
+        const { data } = await api.get(source, { params: { pageSize: 100 } });
+        return {
+          name: filter.name,
+          options: (data.items || []).map((item) => ({
+            value: String(item.id),
+            label: filter.optionLabel ? filter.optionLabel(item) : String(item.year || item.name || ""),
+            isCurrent: Boolean(item.isCurrent)
+          }))
+        };
+      } catch (err) {
+        return {
+          name: filter.name,
+          options: [],
+          error: err.response?.data?.error || `No fue posible cargar las opciones de ${filter.label.toLowerCase()}`
+        };
+      }
+    })).then((results) => {
+      if (!active) return;
+      const errors = Object.fromEntries(results.filter((result) => result.error).map(({ name, error }) => [name, error]));
+      setFilterOptions(Object.fromEntries(results.map(({ name, options }) => [name, options])));
+      setFilterOptionsErrors(errors);
+      if (endpoint === "/ahorros" && user?.role === "SOCIO") {
+        const currentVigencia = results.find(({ name }) => name === "vigenciaId")
+          ?.options.find((option) => option.isCurrent);
+        if (currentVigencia) {
+          setFilters((current) => current.vigenciaId
+            ? current
+            : { ...current, vigenciaId: currentVigencia.value });
+        }
+      }
+    });
+    return () => { active = false; };
+  }, [endpoint, user?.role, JSON.stringify(visibleFilterConfig)]);
 
   useEffect(() => {
     if (endpoint !== "/ahorros" || !open || !form.memberId || !form.vigenciaId) {
@@ -133,30 +189,6 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
 
     return () => { active = false; };
   }, [endpoint, open, form.memberId, form.vigenciaId]);
-
-  useEffect(() => {
-    if (endpoint !== "/ahorros") {
-      setSavingTotal(null);
-      return undefined;
-    }
-
-    let active = true;
-    setSavingTotal({ status: "loading" });
-    const params = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
-    params.pageSize = 1;
-    api.get(endpoint, { params })
-      .then(({ data }) => {
-        if (active) setSavingTotal({ status: "loaded", amount: Number(data.sum || 0) });
-      })
-      .catch((err) => {
-        if (active) setSavingTotal({
-          status: "error",
-          message: err.response?.data?.error || "No fue posible consultar el total ahorrado"
-        });
-      });
-
-    return () => { active = false; };
-  }, [endpoint, JSON.stringify(filters), savingRefreshVersion]);
 
   function openCreate() {
     setError("");
@@ -252,7 +284,9 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
     ? fields.filter((field) => ["date", "observation"].includes(field.name))
     : fields;
   const columns = items.length
-    ? (endpoint === "/prestamos"
+    ? (endpoint === "/ahorros"
+      ? ["memberId", "vigenciaYear", "date", "amount", "observation"].filter((key) => key in items[0])
+      : endpoint === "/prestamos"
       ? ["borrowerName", "memberId", "type", "date", "principal", "balance", "generatedInterest", "pendingInterest", "rate", "status"].filter((key) => key in items[0])
       : endpoint === "/vigencias"
         ? ["year", "status", "collectionFrequencyDays", "startDate", "lastPaymentDate", "activityCommissionPercent", "loanCommissionPercent", "raffleCommissionPercent", "allowMultipleRaffleWinners"].filter((key) => key in items[0])
@@ -268,14 +302,19 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
         )}
       </Box>
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-      {filterConfig.length > 0 && (
+      {visibleFilterConfig.length > 0 && (
         <FilterBar
-          filters={filterConfig.map((filter) => ({ ...filter, options: filter.options || filterOptions[filter.name] }))}
+          filters={visibleFilterConfig.map((filter) => ({
+            ...filter,
+            options: filter.options || (filter.optionsFrom ? filterOptions[filter.name] || [] : undefined),
+            disabled: Boolean(filter.optionsFrom && filterOptionsErrors[filter.name])
+          }))}
           value={filters}
           onChange={(name, value) => setFilters((current) => ({ ...current, [name]: value }))}
           onClear={() => setFilters(Object.fromEntries(filterConfig.map((filter) => [filter.name, ""])))}
         />
       )}
+      {Object.values(filterOptionsErrors).map((message) => <Alert key={message} severity="error" sx={{ mb: 2 }}>{message}</Alert>)}
       {endpoint === "/ahorros" && (
         <Card sx={{ p: 2.5, mb: 2, borderLeft: 5, borderColor: "success.main", background: "linear-gradient(110deg, #f1f8f2, #ffffff)" }}>
           <Typography variant="subtitle2" color="text.secondary">
@@ -288,6 +327,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
           {savingTotal?.status === "loading" && <CircularProgress size={22} sx={{ mt: 1 }} />}
           {savingTotal?.status === "loaded" && <Typography variant="h4" fontWeight={700} color="success.dark">{currency(savingTotal.amount)}</Typography>}
           {savingTotal?.status === "error" && <Alert severity="error" sx={{ mt: 1 }}>{savingTotal.message}</Alert>}
+          {savingCount !== null && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Movimientos encontrados: {savingCount}</Typography>}
         </Card>
       )}
       {loading ? <CircularProgress /> : (
@@ -321,7 +361,9 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
                 ))}
               </TableBody>
             </Table>
-          ) : <Typography sx={{ p: 3 }} color="text.secondary">No hay registros disponibles.</Typography>}
+          ) : error && endpoint === "/ahorros"
+            ? <Typography sx={{ p: 3 }} color="error.main">No fue posible cargar los registros para esta consulta.</Typography>
+            : <Typography sx={{ p: 3 }} color="text.secondary">No hay registros disponibles.</Typography>}
         </Card>
       )}
       <Dialog open={open} onClose={() => !saving && setOpen(false)} fullWidth maxWidth="sm">

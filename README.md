@@ -104,6 +104,10 @@ pnpm test
 pnpm lint
 ```
 
+## Visibilidad de campos por rol
+
+La sección **Roles y permisos → Visibilidad de campos** permite ajustar la exposición de datos funcionales para los roles existentes (`ADMINISTRADOR` y `SOCIO`). Los cambios se guardan en la base de datos, se auditan con usuario, fecha, rol y estado anterior/nuevo, y se aplican en las respuestas y exportaciones de los módulos integrados con el filtrado de campos. Los campos de auditoría, seguridad e identificadores internos no forman parte del catálogo de configuración. Las comisiones y liquidaciones atribuibles a Administradores se excluyen siempre para otros roles y no pueden habilitarse mediante una configuración manual.
+
 ## Ejecución en producción
 
 ### 1. Configurar el servidor

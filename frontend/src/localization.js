@@ -29,6 +29,7 @@ const fieldLabels = {
   joinedAt: "Fecha de ingreso",
   raffleNumber: "Número de rifa",
   vigenciaId: "Vigencia",
+  vigenciaYear: "Año de Vigencia",
   memberId: "Socio",
   date: "Fecha",
   amount: "Valor",
@@ -194,6 +195,8 @@ export function displayValue(field, value, item = {}) {
     loanId: item.loan?.borrowerName
   };
   if (relatedValues[field]) return String(relatedValues[field]);
+
+  if (field === "vigenciaYear") return String(value);
 
   if (dateFields.has(field)) {
     return formatDateValue(value, { dateOnly: dateOnlyFields.has(field) });

@@ -24,6 +24,10 @@ test("calendar date fields display the selected day without timezone shifts", ()
   assert.equal(formatDateValue(date, { dateOnly: true }), expected);
 });
 
+test("savings display the vigencia year instead of the internal vigencia ID", () => {
+  assert.equal(displayValue("vigenciaYear", 2026), "2026");
+});
+
 test("date input conversion preserves the entered calendar day", () => {
   assert.equal(dateInputValue("2026-02-15T00:00:00.000Z"), "2026-02-15");
   assert.equal(dateInputValue("not a date"), "");

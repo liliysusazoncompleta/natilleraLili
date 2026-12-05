@@ -46,7 +46,7 @@ export const helpGuides = [
   {
     id: "participacion", title: "¿Cómo consulto mi participación en una actividad?", keywords: "actividad participante abono observaciones pago ganancias participacion",
     category: "Actividades", module: "actividades", path: "/actividades", screen: "Actividades", example: ["Actividades", "Actividad de ejemplo", "Ver participantes · Ventas"],
-    steps: ["Abra Actividades y busque la actividad.", "Pulse Ver participantes para revisar su participación y los datos disponibles.", "Pulse Ver abonos para consultar el historial y sus observaciones. Si tiene un saldo pendiente, solicite al administrador su registro."],
+    steps: ["Abra Actividades y busque la actividad.", "Pulse Ver participantes para revisar su participación y los datos disponibles.", "Pulse Ventas para consultar sus propias compras, fecha, cantidad, precio, estado y saldos; nunca se muestran las compras de otros socios.", "Pulse Ver abonos para consultar el historial y sus observaciones. Si tiene un saldo pendiente, solicite al administrador su registro."],
     note: "Las ganancias positivas de una actividad se asignan a quienes participaron, según las reglas de la vigencia."
   },
   {
@@ -62,9 +62,9 @@ export const helpGuides = [
   {
     id: "liquidacion-admin", title: "¿Cómo calculo y cierro una liquidación?", keywords: "liquidacion liquidar vigencia cierre vista previa interes rifa comision descuento",
     category: "Administración", role: "ADMINISTRADOR", module: "liquidaciones", path: "/liquidaciones", screen: "Liquidaciones",
-    example: ["Liquidaciones", "Vigencia · Calcular vista previa", "Revisar valores · Liquidar y cerrar vigencia"],
-    steps: ["Seleccione la vigencia y pulse Calcular vista previa. Se actualizan los intereses causados, sin aplicar descuentos.", "Revise los valores de cada socio, los avisos y los bloqueos. Los sorteos abiertos no tienen distribuciones incluidas; actividades y ventas pendientes no se descuentan.", "Pulse Liquidar y cerrar vigencia y confirme. Si los datos cambiaron, vuelva a calcular la vista previa."],
-    note: "La operación de cierre no se puede deshacer desde la aplicación. Vincule el perfil de socio activo al usuario administrador si tiene una comisión de rifa asignada."
+    example: ["Liquidaciones", "Calcular vista previa · Descargar PDF/Excel", "Liquidar vigencia · Reabrir liquidación · Cerrar vigencia"],
+    steps: ["Seleccione la vigencia y pulse Calcular vista previa. Se actualizan los intereses causados, sin aplicar descuentos.", "Revise los valores de cada socio y descargue la vista previa PDF o Excel. Los sorteos abiertos no tienen distribuciones incluidas; actividades y ventas pendientes no se descuentan.", "Pulse Liquidar vigencia para guardar el cálculo pendiente de aprobación, sin cerrar la vigencia ni aplicar movimientos. Si encuentra errores, pulse Reabrir liquidación, registre el motivo, corrija los datos y calcule de nuevo.", "Cuando valide los resultados, pulse Cerrar vigencia y confirme. El cierre aplica los movimientos contables y es definitivo desde la aplicación."],
+    note: "La reapertura solo está disponible antes del cierre definitivo. Vincule el perfil de socio activo al usuario administrador si tiene una comisión de rifa asignada."
   },
   {
     id: "usuarios", title: "¿Cómo creo un usuario y vinculo un socio?", keywords: "crear usuario cuenta clave temporal socio perfil vincular administrador",
@@ -89,6 +89,12 @@ export const helpGuides = [
     category: "Actividades", role: "ADMINISTRADOR", module: "actividades", path: "/actividades", screen: "Ventas de la actividad", example: ["Ventas", "Administrar productos", "Socio · Productos · Cantidades · Abono inicial"],
     steps: ["En Actividades, abra Ventas de la actividad y después Administrar productos.", "Registre cada producto, su costo y precio unitario sugerido.", "Regrese a Ventas, seleccione el socio y agregue cada producto con su cantidad. Puede ajustar el valor unitario antes de agregarlo. Revise el total de la compra e indique el abono inicial, que se distribuirá entre sus productos.", "Registre abonos posteriores desde Ventas y use Editar o Eliminar junto a cada abono mientras la vigencia esté abierta; consulte los saldos en Deudas."],
     note: "Un comprador no necesita ser participante. Los cambios de precio no alteran ventas anteriores."
+  },
+  {
+    id: "ventas-socio", title: "¿Cómo consulto mis compras de una actividad?", keywords: "ventas compras productos saldo pendiente asociado socio",
+    category: "Actividades", module: "actividades", path: "/actividades", screen: "Ventas de la actividad", example: ["Actividades · Ventas", "Total compras · Saldo pendiente", "Fecha · Producto · Cantidad · Estado"],
+    steps: ["Abra Actividades y pulse Ventas en la actividad que desea consultar.", "Revise únicamente sus compras, el valor total, los abonos, el saldo pendiente y el estado.", "Si no hay compras, la pantalla informa que no existen compras registradas para su asociado."],
+    note: "Los saldos de ventas también están disponibles en Deudas y cartera. No se muestran compras de otros socios."
   },
   {
     id: "rifa-admin", title: "¿Cómo configuro y cierro un sorteo mensual?", keywords: "rifa sorteo calendario fecha configurar valor pago anular ganador recaudo administradores",
