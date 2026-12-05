@@ -252,7 +252,9 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
     ? fields.filter((field) => ["date", "observation"].includes(field.name))
     : fields;
   const columns = items.length
-    ? (endpoint === "/prestamos"
+    ? (endpoint === "/ahorros"
+      ? ["memberId", "vigenciaYear", "date", "amount", "observation"].filter((key) => key in items[0])
+      : endpoint === "/prestamos"
       ? ["borrowerName", "memberId", "type", "date", "principal", "balance", "generatedInterest", "pendingInterest", "rate", "status"].filter((key) => key in items[0])
       : endpoint === "/vigencias"
         ? ["year", "status", "collectionFrequencyDays", "startDate", "lastPaymentDate", "activityCommissionPercent", "loanCommissionPercent", "raffleCommissionPercent", "allowMultipleRaffleWinners"].filter((key) => key in items[0])

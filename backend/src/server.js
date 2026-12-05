@@ -33,6 +33,7 @@ import { activitySalesScope } from "./activity-sales-access.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
 import { adminOnlyFieldNames, defaultFieldVisibility, filterVisibleFields, roleFieldCatalog, visibleReportColumns } from "./field-permissions.js";
+import { presentSavings } from "./savings-presentation.js";
 import {
   calculateRaffleDistribution,
   isRaffleDateInVigencia,
@@ -1438,7 +1439,9 @@ app.get("/api/ahorros", requirePermission("ahorros", "consultar"), async (req, r
       prisma.saving.aggregate({ where: { ...where, date: { lte: new Date() } }, _sum: { amount: true } })
     ]);
     const [sumField] = await applyFieldPermissions(req.user.role, "ahorros", [{ amount: totals._sum.amount || 0 }]);
-    res.json({ items: await applyFieldPermissions(req.user.role, "ahorros", items), ...(Object.hasOwn(sumField, "amount") ? { sum: sumField.amount } : {}), total, page: p.page, pageSize: p.pageSize });
+    const savingsWithYear = items.map((item) => ({ ...item, vigenciaYear: item.vigencia?.year ?? null }));
+    const visibleSavings = await applyFieldPermissions(req.user.role, "ahorros", savingsWithYear);
+    res.json({ items: presentSavings(req.user.role, items, visibleSavings), ...(Object.hasOwn(sumField, "amount") ? { sum: sumField.amount } : {}), total, page: p.page, pageSize: p.pageSize });
   } catch (error) { next(error); }
 });
 

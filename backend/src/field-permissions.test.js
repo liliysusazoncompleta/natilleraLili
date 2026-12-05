@@ -8,6 +8,7 @@ test("catalogs functional fields without audit, security or technical attributes
   assert.ok(roleFieldCatalog.liquidaciones.includes("totalPendingPayable"));
   assert.ok(roleFieldCatalog.dashboard.includes("gananciasActividades"));
   assert.ok(roleFieldCatalog.reportes.includes("finalAmount"));
+  assert.ok(roleFieldCatalog.ahorros.includes("vigenciaYear"));
   for (const fields of Object.values(roleFieldCatalog)) {
     for (const field of fields) {
       assert.doesNotMatch(field, /password|token|createdAt|updatedAt|deletedAt|deletedBy|ipAddress|audit|secret|^id$/i);
