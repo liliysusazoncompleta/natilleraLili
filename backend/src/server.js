@@ -34,6 +34,7 @@ import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
 import { adminOnlyFieldNames, defaultFieldVisibility, filterVisibleFields, roleFieldCatalog, visibleReportColumns } from "./field-permissions.js";
 import { presentSavings } from "./savings-presentation.js";
+import { buildSavingsVigenciaWhere, buildSavingsWhere } from "./savings-filters.js";
 import {
   calculateRaffleDistribution,
   isRaffleDateInVigencia,
@@ -80,6 +81,7 @@ const openapi = {
     "/vigencias": { get: { summary: "Listar vigencias", security: [{ bearerAuth: [] }], responses: { 200: { description: "Listado paginado" } } } },
     "/socios": { get: { summary: "Listar socios", security: [{ bearerAuth: [] }], responses: { 200: { description: "Listado paginado" } } } },
     "/ahorros": { get: { summary: "Listar ahorros", security: [{ bearerAuth: [] }], responses: { 200: { description: "Listado paginado" } } } },
+    "/ahorros/vigencias": { get: { summary: "Listar vigencias disponibles para consultar ahorros", description: "Para socios, devuelve solo su vigencia actual y las vigencias con ahorros propios, exponiendo únicamente id y año.", security: [{ bearerAuth: [] }], responses: { 200: { description: "Opciones de vigencia con su identificador interno y año visible" } } } },
     "/dashboard": { get: { summary: "KPIs ejecutivos", security: [{ bearerAuth: [] }], responses: { 200: { description: "Indicadores" } } } }
   }
 };
@@ -1415,24 +1417,66 @@ app.patch("/api/socios/:id", requirePermission("socios", "editar"), requireAdmin
   }
 });
 
+app.get("/api/ahorros/vigencias", requirePermission("ahorros", "consultar"), async (req, res, next) => {
+  try {
+    const member = req.user.role === "SOCIO"
+      ? await prisma.member.findFirst({
+        where: { id: req.memberId, deletedAt: null },
+        select: { vigenciaId: true }
+      })
+      : null;
+    if (req.user.role === "SOCIO" && !member) {
+      await audit(req, "VIEW_MODULE_DENIED", "saving_vigencias", null, {
+        role: req.user.role, module: "ahorros", reason: "missing_member_profile"
+      });
+      return res.status(403).json({ error: "Usuario sin socio vinculado" });
+    }
+
+    const items = await prisma.vigencia.findMany({
+      where: buildSavingsVigenciaWhere(req.user.role, req.memberId, member?.vigenciaId),
+      select: { id: true, year: true },
+      orderBy: { year: "desc" }
+    });
+    await audit(req, "VIEW_MODULE", "saving_vigencias", null, {
+      role: req.user.role,
+      module: "ahorros",
+      accessedAt: new Date().toISOString(),
+      recordCount: items.length,
+      ...(member ? { currentVigenciaId: member.vigenciaId } : {})
+    });
+    res.json({
+      items: items.map((item) => ({
+        ...item,
+        ...(member ? { isCurrent: item.id === member.vigenciaId } : {})
+      }))
+    });
+  } catch (error) {
+    try {
+      await audit(req, "VIEW_MODULE_ERROR", "saving_vigencias", null, {
+        role: req.user?.role || "DESCONOCIDO",
+        module: "ahorros",
+        occurredAt: new Date().toISOString(),
+        error: error.message
+      });
+    } catch (auditError) {
+      console.error("No fue posible auditar el error al consultar las vigencias de ahorros:", auditError);
+    }
+    next(error);
+  }
+});
+
 app.get("/api/ahorros", requirePermission("ahorros", "consultar"), async (req, res, next) => {
   try {
     const p = paginate(req.query);
-    const where = { deletedAt: null };
+    const where = buildSavingsWhere(req.user.role, req.memberId, req.query);
     if (req.user.role === "SOCIO") {
-      if (!req.memberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
-      where.memberId = req.memberId;
+      if (!req.memberId) {
+        await audit(req, "VIEW_MODULE_DENIED", "ahorros", null, {
+          role: req.user.role, module: "ahorros", reason: "missing_member_profile"
+        });
+        return res.status(403).json({ error: "Usuario sin socio vinculado" });
+      }
     }
-    if (req.query.memberId && req.user.role !== "SOCIO") where.memberId = req.query.memberId;
-    if (req.query.vigenciaId) where.vigenciaId = req.query.vigenciaId;
-    if (req.query.search) where.OR = [
-      { observation: { contains: req.query.search, mode: "insensitive" } },
-      { member: { OR: [
-        { firstName: { contains: req.query.search, mode: "insensitive" } },
-        { lastName: { contains: req.query.search, mode: "insensitive" } },
-        { document: { contains: req.query.search, mode: "insensitive" } }
-      ] } }
-    ];
     const [items, total, totals] = await Promise.all([
       prisma.saving.findMany({ where, skip: p.skip, take: p.take, orderBy: { date: "desc" }, include: { member: true, vigencia: true } }),
       prisma.saving.count({ where }),
@@ -1441,8 +1485,29 @@ app.get("/api/ahorros", requirePermission("ahorros", "consultar"), async (req, r
     const [sumField] = await applyFieldPermissions(req.user.role, "ahorros", [{ amount: totals._sum.amount || 0 }]);
     const savingsWithYear = items.map((item) => ({ ...item, vigenciaYear: item.vigencia?.year ?? null }));
     const visibleSavings = await applyFieldPermissions(req.user.role, "ahorros", savingsWithYear);
+    await audit(req, "VIEW_MODULE", "ahorros", req.query.vigenciaId || null, {
+      role: req.user.role,
+      module: "ahorros",
+      vigenciaId: req.query.vigenciaId || null,
+      accessedAt: new Date().toISOString(),
+      recordCount: total,
+      ...(req.user.role === "SOCIO" ? { memberId: req.memberId } : {})
+    });
     res.json({ items: presentSavings(req.user.role, items, visibleSavings), ...(Object.hasOwn(sumField, "amount") ? { sum: sumField.amount } : {}), total, page: p.page, pageSize: p.pageSize });
-  } catch (error) { next(error); }
+  } catch (error) {
+    try {
+      await audit(req, "VIEW_MODULE_ERROR", "ahorros", req.query.vigenciaId || null, {
+        role: req.user?.role || "DESCONOCIDO",
+        module: "ahorros",
+        vigenciaId: req.query.vigenciaId || null,
+        occurredAt: new Date().toISOString(),
+        error: error.message
+      });
+    } catch (auditError) {
+      console.error("No fue posible auditar el error al consultar ahorros:", auditError);
+    }
+    next(error);
+  }
 });
 
 app.post("/api/ahorros", requirePermission("ahorros", "crear"), requireAdmin, async (req, res, next) => {
