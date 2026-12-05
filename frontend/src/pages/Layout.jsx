@@ -71,7 +71,7 @@ export default function Layout() {
     <Box sx={{ height: "100%", overflowY: "auto", bgcolor: "primary.main", color: "white" }}>
       <Toolbar sx={{ gap: 1 }}>
         <Avatar sx={{ width: 44, height: 44, bgcolor: "secondary.main", p: 0.25 }}>
-          <Box component="img" src="/ahorro-navideno-logo.png" alt="" sx={{ width: "100%", height: "100%", objectFit: "contain" }} />
+          <Box component="img" src={`${import.meta.env.BASE_URL}ahorro-navideno-logo.png`} alt="" sx={{ width: "100%", height: "100%", objectFit: "contain" }} />
         </Avatar>
         <Typography fontWeight={800}>Ahorro Navideño</Typography>
       </Toolbar>
