@@ -57,6 +57,13 @@ export function calculateParticipantBalance(amountDue, payments) {
   };
 }
 
+export function participantBalanceWithoutPayment(amountDue, payments, paymentId) {
+  return calculateParticipantBalance(
+    amountDue,
+    payments.filter((payment) => payment.id !== paymentId).map((payment) => payment.amount)
+  );
+}
+
 export function calculateSaleTotals({ quantity, unitCost, unitPrice }) {
   if (!Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 2147483647) {
     throw new RangeError("La cantidad debe ser un entero positivo válido");
@@ -69,12 +76,26 @@ export function calculateSaleTotals({ quantity, unitCost, unitPrice }) {
   return { cost: fromCents(cost), price: fromCents(price) };
 }
 
-export function snapshotSaleProduct(product, quantity, initialPayment) {
-  const data = { product: product.name, quantity, unitCost: product.unitCost, unitPrice: product.unitPrice };
+export function snapshotSaleProduct(product, quantity, initialPayment, unitPrice = product.unitPrice) {
+  const data = { product: product.name, quantity, unitCost: product.unitCost, unitPrice };
   if (toCents(initialPayment) > toCents(calculateSaleTotals(data).price)) {
     throw new RangeError("El abono supera el valor de la venta");
   }
   return data;
+}
+
+export function allocateInitialSalePayment(lineAmounts, initialPayment) {
+  const amounts = lineAmounts.map(toCents);
+  const total = amounts.reduce((sum, amount) => sum + amount, 0);
+  let remaining = toCents(initialPayment);
+  if (!Number.isSafeInteger(total) || remaining > total) {
+    throw new RangeError("El abono supera el valor total de la venta");
+  }
+  return amounts.map((amount) => {
+    const allocated = Math.min(amount, remaining);
+    remaining -= allocated;
+    return fromCents(allocated);
+  });
 }
 
 export function saleWithBalance(sale) {

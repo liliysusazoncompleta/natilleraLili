@@ -81,13 +81,13 @@ export const helpGuides = [
   {
     id: "actividad-admin", title: "¿Cómo registro una actividad y sus participantes?", keywords: "crear registrar modificar actividad participantes costo valor abono observaciones",
     category: "Actividades", role: "ADMINISTRADOR", module: "actividades", path: "/actividades", screen: "Actividades", example: ["Actividades", "Registrar actividad", "Registrar participantes · Modificar"],
-    steps: ["Abra Actividades y pulse Registrar actividad. Indique la vigencia, fecha y valor por participante.", "En la fila de la actividad pulse Registrar participantes, seleccione los socios y guarde.", "En participantes, use Registrar abono para anotar el valor y las observaciones; puede consultar el historial.", "Use Modificar para editar la actividad cuando la vigencia esté abierta."],
-    note: "No se puede retirar a participantes con abonos ni bajar el valor por debajo de lo abonado."
+    steps: ["Abra Actividades y pulse Registrar actividad. Indique la vigencia, fecha y valor por participante.", "En la fila de la actividad pulse Registrar participantes, seleccione los socios y guarde.", "En participantes, use Registrar abono para anotar el valor y las observaciones; en Ver abonos puede consultar, editar o eliminar cada abono mientras la vigencia esté abierta.", "Use Modificar para editar la actividad cuando la vigencia esté abierta."],
+    note: "No se puede retirar a participantes con abonos ni bajar el valor por debajo de lo abonado; tampoco se puede modificar o eliminar un abono de una vigencia cerrada."
   },
   {
     id: "ventas", title: "¿Cómo registro productos y ventas de una actividad?", keywords: "venta producto costo precio cantidad compra actividad abono catalogo",
-    category: "Actividades", role: "ADMINISTRADOR", module: "actividades", path: "/actividades", screen: "Ventas de la actividad", example: ["Ventas", "Administrar productos", "Socio · Producto · Cantidad · Abono"],
-    steps: ["En Actividades, abra Ventas de la actividad y después Administrar productos.", "Registre cada producto, su costo y precio de venta.", "Regrese a Ventas, seleccione el socio y producto, e ingrese cantidad y abono; el total se calcula automáticamente.", "Registre abonos posteriores desde Ventas y consulte los saldos en Deudas."],
+    category: "Actividades", role: "ADMINISTRADOR", module: "actividades", path: "/actividades", screen: "Ventas de la actividad", example: ["Ventas", "Administrar productos", "Socio · Productos · Cantidades · Abono inicial"],
+    steps: ["En Actividades, abra Ventas de la actividad y después Administrar productos.", "Registre cada producto, su costo y precio unitario sugerido.", "Regrese a Ventas, seleccione el socio y agregue cada producto con su cantidad. Puede ajustar el valor unitario antes de agregarlo. Revise el total de la compra e indique el abono inicial, que se distribuirá entre sus productos.", "Registre abonos posteriores desde Ventas y use Editar o Eliminar junto a cada abono mientras la vigencia esté abierta; consulte los saldos en Deudas."],
     note: "Un comprador no necesita ser participante. Los cambios de precio no alteran ventas anteriores."
   },
   {
@@ -105,7 +105,7 @@ export const helpGuides = [
   {
     id: "pago-admin", title: "¿Cómo registro un pago de préstamo?", keywords: "nuevo pago prestamo credito capital interes anular editar",
     category: "Administración", role: "ADMINISTRADOR", module: "pagos", path: "/pagos", screen: "Pagos de préstamos", example: ["Pagos de préstamos", "Nuevo pago", "Préstamo · Valor · Fecha · Observaciones"],
-    steps: ["Abra Pagos y pulse Nuevo pago.", "Seleccione el préstamo, escriba el valor, la fecha y las observaciones, y guarde.", "El pago cubre primero intereses pendientes y luego capital. Si es necesario, use Editar o Anular en el registro."]
+    steps: ["Abra Pagos y pulse Nuevo pago.", "Seleccione el préstamo, el concepto (intereses vencidos o capital), el valor, la fecha del pago y las observaciones. Puede registrar pagos con fecha anterior o igual a hoy, siempre que no sea anterior al desembolso y la vigencia del préstamo permanezca abierta.", "El valor se aplica solo al concepto seleccionado: el pago de intereses no reduce capital y el pago a capital no cubre intereses. Los intereses se calculan hasta la fecha de pago; los períodos posteriores se causan sobre el capital restante.", "Si es necesario, use Editar o Anular en el registro."]
   },
   {
     id: "vigencia", title: "¿Cómo configuro una vigencia y sus comisiones?", keywords: "crear vigencia año periodo frecuencia recaudo 15 30 fecha inicio ultimo pago comisión actividades préstamos rifas porcentaje",

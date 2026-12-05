@@ -5,6 +5,8 @@ import { useAuthStore } from "../store";
 import { dateInputValue, displayValue, formatDateValue, isInternalIdentifierField, labelForField } from "../localization";
 import FilterBar from "../components/FilterBar";
 
+const currency = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 });
+
 export default function SimpleModule({ title, endpoint, fields = [], filterConfig = [] }) {
   const user = useAuthStore((state) => state.user);
   const [items, setItems] = useState([]);
@@ -18,6 +20,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
   const [options, setOptions] = useState({});
   const [optionsError, setOptionsError] = useState("");
   const [latestSaving, setLatestSaving] = useState(null);
+  const [savingTotal, setSavingTotal] = useState(null);
   const [filters, setFilters] = useState(Object.fromEntries(filterConfig.map((filter) => [filter.name, ""])));
   const [filterOptions, setFilterOptions] = useState({});
 
@@ -120,6 +123,30 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
 
     return () => { active = false; };
   }, [endpoint, open, form.memberId, form.vigenciaId]);
+
+  useEffect(() => {
+    if (endpoint !== "/ahorros" || !filters.memberId) {
+      setSavingTotal(null);
+      return undefined;
+    }
+
+    let active = true;
+    setSavingTotal({ status: "loading" });
+    const params = { memberId: filters.memberId, pageSize: 1 };
+    if (filters.vigenciaId) params.vigenciaId = filters.vigenciaId;
+    api.get(endpoint, { params })
+      .then(({ data }) => {
+        if (active) setSavingTotal({ status: "loaded", amount: Number(data.sum || 0) });
+      })
+      .catch((err) => {
+        if (active) setSavingTotal({
+          status: "error",
+          message: err.response?.data?.error || "No fue posible consultar el total ahorrado"
+        });
+      });
+
+    return () => { active = false; };
+  }, [endpoint, filters.memberId, filters.vigenciaId]);
 
   function openCreate() {
     setError("");
@@ -238,6 +265,18 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
           onChange={(name, value) => setFilters((current) => ({ ...current, [name]: value }))}
           onClear={() => setFilters(Object.fromEntries(filterConfig.map((filter) => [filter.name, ""])))}
         />
+      )}
+      {endpoint === "/ahorros" && filters.memberId && (
+        <Card sx={{ p: 2, mb: 2 }}>
+          <Typography variant="subtitle2" color="text.secondary">
+            Total ahorrado del socio seleccionado
+            {filters.vigenciaId && ` · Vigencia ${filterOptions.vigenciaId?.find((option) => option.value === filters.vigenciaId)?.label || ""}`}
+            {!filters.vigenciaId && " · Todas las vigencias"}
+          </Typography>
+          {savingTotal?.status === "loading" && <CircularProgress size={22} sx={{ mt: 1 }} />}
+          {savingTotal?.status === "loaded" && <Typography variant="h5">{currency.format(savingTotal.amount)}</Typography>}
+          {savingTotal?.status === "error" && <Alert severity="error" sx={{ mt: 1 }}>{savingTotal.message}</Alert>}
+        </Card>
       )}
       {loading ? <CircularProgress /> : (
         <Card sx={{ overflowX: "auto" }}>

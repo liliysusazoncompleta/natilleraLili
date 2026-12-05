@@ -1,4 +1,4 @@
-# La Natillera de Lili
+# Ahorro Navideño
 
 Plataforma web empresarial para administrar socios, ahorros, préstamos, pagos, actividades, rifas, deudas, vigencias y liquidaciones anuales de una natillera comunitaria.
 
@@ -189,9 +189,9 @@ Referencias: [variables entre servicios](https://docs.railway.com/variables#refe
 
 El script histórico `database/migracion_ventas_actividades.sql` no debe ejecutarse sin la revisión y el plan anteriores. Registre los ingresos y costos generales sin incluir las ventas detalladas, pues estas se suman automáticamente; sus saldos se consultan en Deudas y no se descuentan en la liquidación.
 
-Las ventas y sus abonos solo se pueden registrar o modificar mientras la vigencia esté abierta. Un socio puede comprar productos aunque no figure entre los participantes de la actividad.
+Las ventas y sus abonos solo se pueden registrar, modificar o eliminar mientras la vigencia esté abierta. En la tabla de ventas, el administrador puede editar la cantidad, cambiar el valor, la fecha y las observaciones de cada abono, eliminar un abono individual o eliminar una venta; las eliminaciones quedan registradas en la auditoría y actualizarán el saldo. Si elimina una venta con abonos, estos también se eliminan y quedan registrados en la auditoría. Los registros de vigencias cerradas se conservan sin cambios. Un socio puede comprar productos aunque no figure entre los participantes de la actividad.
 
-En **Actividades > Ventas > Administrar productos**, registre previamente el nombre, costo y precio unitario de cada producto de la actividad. Para vender, seleccione comprador y producto, ingrese cantidad y abono; el valor adquirido se calcula automáticamente. Al modificar un producto, los precios nuevos se aplican solo a ventas futuras. Las ventas anteriores conservan sus datos y pueden editarse en cantidad, siempre que el valor no quede por debajo de lo abonado.
+En **Actividades > Ventas > Administrar productos**, registre previamente el nombre, costo y precio unitario sugerido de cada producto de la actividad. Al ingresar una venta, puede modificar el valor unitario sugerido antes de agregar el producto. Para vender varios productos en una misma compra, seleccione el comprador, agregue cada producto con su cantidad y revise el total; el abono inicial se distribuye entre las líneas hasta cubrir el monto indicado. La aplicación conserva cada producto como una línea de venta independiente para facilitar saldos y abonos posteriores. Al modificar un producto, los precios nuevos se aplican solo a ventas futuras. Las ventas anteriores conservan sus datos y pueden editarse en cantidad, siempre que el valor no quede por debajo de lo abonado. Al eliminar una venta, la confirmación advierte si también se eliminarán abonos asociados.
 
 El script histórico `database/migracion_catalogo_productos_actividad.sql` también requiere esa revisión previa. Los productos deben registrarse en el catálogo para nuevas ventas.
 
@@ -298,7 +298,7 @@ El usuario con rol `SOCIO` mantiene acceso de consulta a su información propia 
 
 ## Actividades y participantes
 
-El administrador registra la actividad, su fecha, ingresos y costos generales, además del valor que debe aportar cada participante. Desde **Registrar participantes** selecciona los socios activos de la vigencia; la pantalla carga todas las páginas de socios disponibles. Cada socio puede tener varios abonos, y la aplicación muestra el total pagado, el saldo pendiente y el estado **PENDIENTE**, **ABONADO** o **PAGADO**. Los abonos no pueden superar el valor individual definido.
+El administrador registra la actividad, su fecha, ingresos y costos generales, además del valor que debe aportar cada participante. Desde **Registrar participantes** selecciona los socios activos de la vigencia; la pantalla carga todas las páginas de socios disponibles. Cada socio puede tener varios abonos, y la aplicación muestra el total pagado, el saldo pendiente y el estado **PENDIENTE**, **ABONADO** o **PAGADO**. Mientras la vigencia esté abierta, el administrador también puede editar o eliminar cada abono individual desde su historial; la eliminación queda auditada y actualiza el saldo pendiente. Los abonos no pueden superar el valor individual definido.
 
 Las ganancias netas positivas de una actividad se asignan únicamente a sus participantes, ponderadas por sus ahorros de la vigencia; si ninguno tiene ahorros, se reparten equitativamente. Tener saldo pendiente por el costo de participación no excluye al socio de las ganancias. El administrador puede editar la actividad y el valor por participante mientras la vigencia esté abierta; no puede reducir dicho valor por debajo de lo ya abonado ni retirar participantes con abonos registrados.
 
@@ -320,7 +320,9 @@ Para registrar nuevos préstamos la API requiere `type` (`SOCIO` o `PARTICULAR`)
 
 Los intereses se acumulan por periodos mensuales desde la fecha de cálculo del préstamo y exclusivamente sobre el capital pendiente. La tarea diaria del backend registra los periodos vencidos; las consultas y operaciones de cartera también actualizan los intereses que ya vencieron. Al llegar a capital cero no se generan intereses adicionales.
 
-Cada pago se aplica primero a los intereses acumulados y luego al capital. No se permite pagar más que el saldo total adeudado. Se conserva el valor abonado, los valores aplicados a intereses y capital, el saldo anterior y nuevo, la fecha, las observaciones y el usuario administrador que registró el pago. Los pagos anulados permanecen en el historial y no cuentan en los indicadores.
+El administrador selecciona si cada pago se aplica a intereses vencidos o a capital; los conceptos no se compensan automáticamente entre sí. No se permite pagar más que el saldo disponible para el concepto seleccionado. Se conserva el valor abonado, el valor aplicado, el saldo anterior y nuevo, la fecha, las observaciones y el usuario administrador que registró el pago. Los pagos anulados permanecen en el historial y no cuentan en los indicadores.
+
+La fecha del pago puede ser cualquier día desde el desembolso hasta hoy, inclusive, mientras la vigencia del préstamo esté abierta. El sistema reconstruye los pagos activos en orden cronológico y calcula los intereses vencidos a la fecha indicada; los períodos posteriores se causan sobre el capital restante y los intereses aún no vencidos no se cobran.
 
 Para evitar reescribir la historia financiera, un pago solo se puede editar o anular mientras no existan pagos posteriores ni periodos de interés posteriores; la API devuelve un conflicto con el motivo si el movimiento ya tiene actividad posterior.
 
@@ -330,6 +332,8 @@ Para evitar reescribir la historia financiera, un pago solo se puede editar o an
 - Los registros de deudas manuales de versiones anteriores permanecen respaldados en la tabla `deuda`, pero ya no se usan en la consulta de cartera ni se convierten automáticamente en préstamos; conviértalos con revisión administrativa si todavía deben cobrarse.
 - El estado de la deuda es `PENDIENTE` mientras quede capital o interés por pagar y `CANCELADA` al quedar ambos en cero.
 - Los dashboards presentan capital prestado/recuperado/pendiente, intereses generados/recaudados/pendientes, préstamos activos/finalizados y ganancias distribuibles. Solo los intereses efectivamente cobrados cuentan como ganancia del préstamo; el capital recuperado no es utilidad.
+- **Resumen financiero:** la tarjeta de deudas suma capital e intereses de préstamos, pendientes de actividades y ventas, y cuotas de rifa pendientes. El administrador visualiza el total global por vigencia y el socio visualiza únicamente su totalidad.
+- **Dashboard y cartera:** los indicadores de deuda se cargan desde los mismos endpoints que usa Deudas (`/api/deudas/pendientes`) y Cartera (`/api/prestamos/resumen`), usando el mismo filtro de vigencia. La causa de la diferencia era que Dashboard calculaba el total por separado y omitía saldos de participantes de actividades; además su alcance de rifas difería del de Deudas. La suma general, sus categorías, los préstamos recuperados/pendientes y los conteos de créditos ya usan los resultados oficiales y se refrescan tras guardar cambios, al abrir/volver a la pestaña y cada 30 segundos. Las respuestas financieras no se almacenan en caché. No se muestra cartera vencida: los préstamos no tienen fecha de vencimiento ni cuotas exigibles, por lo que clasificarla así implicaría inventar una regla no existente.
 - En **Liquidaciones**, el administrador selecciona una vigencia y calcula una vista previa por socio antes de confirmar el cierre irreversible. Se muestran ahorros, ganancias por concepto, comisiones, descuentos, saldos pendientes y valor final. La vista previa actualiza los intereses causados, pero no aplica descuentos ni cierra la vigencia; si cambian los datos, debe calcularse nuevamente.
 - Las ganancias de actividades se mantienen asignadas a sus participantes; los intereses cobrados, incluso los descontados al liquidar, se distribuyen según el ahorro. El 3 % anual para los socios administradores se descuenta de esas ganancias antes de repartirlas. Los premios, repartos sin ganador y comisiones de los sorteos mensuales cerrados se suman a sus destinatarios por los importes ya registrados, sin repetir la comisión del 3 % mensual.
 - Las cuotas de rifa impagas se descuentan primero de las ganancias y después del ahorro; con el saldo restante se cubren préstamos e intereses. Los saldos de actividades y ventas se muestran, pero no se descuentan automáticamente. Lo que no alcance a cubrirse permanece pendiente.
@@ -344,7 +348,7 @@ Para evitar reescribir la historia financiera, un pago solo se puede editar o an
 | `GET` | `/api/prestamos/resumen` | Indicadores de capital, intereses y estado de la cartera. |
 | `POST` | `/api/prestamos` | Crea un préstamo como administrador. |
 | `GET` | `/api/pagos` | Historial de pagos, incluidos los anulados. |
-| `POST` | `/api/pagos` | Registra un pago y actualiza el préstamo en una transacción. |
+| `POST` | `/api/pagos` | Registra el concepto elegido (intereses vencidos o capital), recalcula el historial cronológico y actualiza el saldo del préstamo en una transacción. |
 | `PATCH` | `/api/pagos/:id` | Edita un movimiento aún no afectado por actividad posterior. |
 | `DELETE` | `/api/pagos/:id` | Anula lógicamente un pago, conserva su historial y revierte sus saldos. |
 | `GET` | `/api/actividades` | Lista actividades y devuelve para cada participante el total abonado y el saldo. |
@@ -352,6 +356,10 @@ Para evitar reescribir la historia financiera, un pago solo se puede editar o an
 | `PATCH` | `/api/actividades/:id` | Modifica la actividad y recalcula sus ganancias. |
 | `PUT` | `/api/actividades/:id/participantes` | Actualiza los participantes de una actividad. |
 | `POST` | `/api/actividades/:id/participantes/:memberId/abonos` | Registra un abono parcial o total del participante. |
+| `PATCH` | `/api/actividades/:id/participantes/:memberId/abonos/:paymentId` | Modifica fecha, valor u observaciones de un abono mientras la vigencia esté abierta. |
+| `DELETE` | `/api/actividades/:id/participantes/:memberId/abonos/:paymentId` | Elimina un abono individual mientras la vigencia esté abierta y audita la operación. |
+| `PATCH` | `/api/actividades/:id/ventas/:saleId/abonos/:paymentId` | Modifica fecha, valor u observaciones de un abono de venta mientras la vigencia esté abierta. |
+| `DELETE` | `/api/actividades/:id/ventas/:saleId/abonos/:paymentId` | Elimina un abono individual de venta mientras la vigencia esté abierta y audita la operación. |
 | `GET` | `/api/rifas-mensuales` | Consulta calendario y cuotas; los socios reciben solo su propia información. |
 | `POST` | `/api/rifas-mensuales/configuracion` | Configura el valor por socio y las fechas opcionales de los sorteos de la vigencia. |
 | `POST` | `/api/rifas-mensuales/:id/pagos/:memberId` | Registra el pago individual antes del sorteo. |
@@ -449,11 +457,11 @@ pnpm --filter @natillera/backend prisma:seed
 
 ### Reglas anuales
 
-El menú **Reglas** está disponible para todos los usuarios autenticados. Los administradores pueden crear un reglamento por vigencia, cargar documentos PDF, publicar versiones y administrar contactos de consulta asociados a cuentas activas con rol `ADMINISTRADOR`. Los socios pueden consultar el reglamento publicado, sus versiones, el historial público y los contactos.
+El menú **Reglas** está disponible para todos los usuarios autenticados. Los administradores pueden crear un reglamento por vigencia, escribir la regla oficial en el campo **Descripción** y administrar contactos de consulta asociados a cuentas activas con rol `ADMINISTRADOR`. Desde cada versión se generan documentos PDF y Word descargables sin necesidad de cargar archivos; los socios pueden consultar las reglas publicadas, sus versiones, el historial público y los contactos.
 
-Los cambios al título, descripción y PDFs se permiten durante los primeros 30 días calendario desde el inicio de la vigencia. La acción **Publicar** permanece disponible aunque termine ese plazo, siempre que haya un PDF y un contacto administrador activo; después, el reglamento queda definitivo y solo permite consulta, descarga y gestión de contactos. El administrador puede eliminar una regla con confirmación; esto elimina permanentemente sus versiones PDF, contactos e historial. El estado se actualiza al consultar y mediante una tarea diaria.
+Los cambios al título y a la descripción (texto oficial de las reglas) se permiten durante los primeros 30 días calendario desde el inicio de la vigencia. El botón para publicar siempre está habilitado para el administrador; la publicación requiere una descripción con el texto de las reglas y al menos un contacto administrador activo. Al vencer el plazo, las reglas se publican automáticamente cuando se cumplen estos requisitos. Cada publicación guarda una versión inmutable. Después del plazo, el reglamento queda definitivo y solo permite consulta, descarga y gestión de contactos. El administrador puede eliminar una regla con confirmación; esto elimina permanentemente sus versiones y contactos, así como el historial. La publicación y el estado se verifican al consultar y mediante una tarea diaria.
 
-Los PDF se guardan fuera del directorio público, en `RULES_STORAGE_DIR` (por defecto `backend/storage/rules` al ejecutar desde el backend). En despliegues con almacenamiento efímero configure esta variable para apuntar a un volumen persistente y privado; mantenga acceso de lectura/escritura restringido al proceso del backend y respalde esos archivos junto con la base de datos. Para instalar el esquema nuevo en una base local vacía se incluye la migración `backend/prisma/migrations/20261129010000_reglas_vigencia/migration.sql`. En una base existente, siga primero las instrucciones de revisión de migraciones de producción.
+Los documentos PDF y Word de las nuevas versiones se generan desde su contenido, por lo que no requieren almacenamiento de archivos. Las versiones PDF heredadas siguen leyéndose desde `RULES_STORAGE_DIR` (por defecto `backend/storage/rules` al ejecutar desde el backend). Para una base que ya tiene el módulo de reglas, aplique también `backend/prisma/migrations/20261129020000_reglas_documentos_generados/migration.sql`; revise las migraciones de producción antes de aplicarlas.
 
 En **Ayuda**, los datos de la propietaria aparecen al seleccionar la pregunta de contacto y se configuran con las variables `APP_OWNER_NAME`, `APP_OWNER_PHONE`, `APP_OWNER_LOCATION`, `APP_OWNER_STATUS` y `APP_OWNER_TEL`.
 

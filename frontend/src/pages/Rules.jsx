@@ -10,7 +10,7 @@ import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import DownloadIcon from "@mui/icons-material/Download";
 import EmailIcon from "@mui/icons-material/Email";
 import PrintIcon from "@mui/icons-material/Print";
-import UploadFileIcon from "@mui/icons-material/UploadFile";
+import SaveIcon from "@mui/icons-material/Save";
 import { api } from "../api";
 import { useAuthStore } from "../store";
 
@@ -47,7 +47,8 @@ function historyDetails(metadata) {
   const labels = {
     title: "Título", description: "Descripción", contactType: "Tipo de contacto",
     jobTitle: "Cargo", phone: "Teléfono", city: "Ciudad", department: "Departamento",
-    hours: "Horario", observations: "Observaciones", active: "Estado"
+    hours: "Horario", observations: "Observaciones", active: "Estado",
+    contentChanged: "Contenido de las reglas"
   };
   const details = [];
   const previous = metadata.previous || {};
@@ -59,6 +60,8 @@ function historyDetails(metadata) {
     if (before === after) continue;
     const display = (value) => field === "active"
       ? (value ? "Activo" : "Inactivo")
+      : field === "contentChanged"
+        ? (value ? "Actualizado" : "Sin cambios")
       : field === "contactType"
         ? ({ PRINCIPAL: "Principal", SECUNDARIO: "Secundario", TEMPORAL: "Temporal" }[value] || value || "Sin dato")
         : (value || "Sin dato");
@@ -94,7 +97,6 @@ export default function Rules() {
   const [history, setHistory] = useState([]);
   const [pdfUrl, setPdfUrl] = useState("");
   const [activeVersionId, setActiveVersionId] = useState("");
-  const fileInput = useRef(null);
   const pdfFrame = useRef(null);
 
   useEffect(() => {
@@ -139,7 +141,7 @@ export default function Rules() {
         contacts: contactsResponse?.data.items || ruleResponse.data.contacts
       };
       setPeriod(current);
-      setMetadata({ title: current.title, description: current.description || "" });
+      setMetadata({ title: current.title, description: current.description || current.content || "" });
       setHistory(historyResponse.data.items || []);
       setActiveVersionId(current.currentVersion?.id || current.versions?.[current.versions.length - 1]?.id || "");
     }).catch((loadError) => {
@@ -194,7 +196,7 @@ export default function Rules() {
     try {
       await api.patch(`/reglas/${selectedId}`, metadata);
       setMetadataEditing(false);
-      showNotice("Se guardaron los datos de la vigencia.");
+      showNotice("Se guardó el contenido de las reglas.");
       refresh();
     } catch (saveError) {
       setError(apiError(saveError, "No fue posible guardar los datos."));
@@ -203,27 +205,15 @@ export default function Rules() {
     }
   }
 
-  async function uploadPdf(event) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file || !selectedId) return;
-    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
-      setError("Seleccione un documento PDF.");
-      return;
-    }
+  async function saveVersion() {
     setBusy(true);
     setError("");
     try {
-      await api.post(`/reglas/${selectedId}/versiones`, file, {
-        headers: {
-          "Content-Type": "application/pdf",
-          "X-File-Name": encodeURIComponent(file.name)
-        }
-      });
-      showNotice("Se cargó una nueva versión del documento.");
+      await api.post(`/reglas/${selectedId}/versiones`);
+      showNotice("Se guardó una nueva versión de las reglas.");
       refresh();
-    } catch (uploadError) {
-      setError(apiError(uploadError, "No fue posible cargar el documento PDF."));
+    } catch (saveError) {
+      setError(apiError(saveError, "No fue posible guardar la versión."));
     } finally {
       setBusy(false);
     }
@@ -245,7 +235,7 @@ export default function Rules() {
 
   async function deleteRules() {
     const confirmed = window.confirm(
-      `¿Eliminar definitivamente las reglas de ${period.year} (“${period.title}”)? Esta acción eliminará todas las versiones PDF, los contactos y el historial, y no se puede deshacer.`
+      `¿Eliminar definitivamente las reglas de ${period.year} (“${period.title}”)? Esta acción eliminará todas las versiones, los contactos y el historial, y no se puede deshacer.`
     );
     if (!confirmed) return;
     setBusy(true);
@@ -282,6 +272,21 @@ export default function Rules() {
       setActiveVersionId(versionId);
     } catch (pdfError) {
       setError(apiError(pdfError, "No fue posible abrir el PDF."));
+    }
+  }
+
+  async function downloadWord(version) {
+    setError("");
+    try {
+      const { data } = await api.get(`/reglas/${selectedId}/versiones/${version.id}/word`, { responseType: "blob" });
+      const url = URL.createObjectURL(data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = version.fileName.replace(/\.pdf$/i, ".docx");
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (wordError) {
+      setError(apiError(wordError, "No fue posible descargar el documento Word."));
     }
   }
 
@@ -397,12 +402,13 @@ export default function Rules() {
                   {metadataEditing ? (
                     <Stack spacing={2}>
                       <TextField label="Título de la vigencia" value={metadata.title} onChange={(event) => setMetadata({ ...metadata, title: event.target.value })} inputProps={{ maxLength: 160 }} />
-                      <TextField label="Descripción general" value={metadata.description} onChange={(event) => setMetadata({ ...metadata, description: event.target.value })} multiline minRows={2} inputProps={{ maxLength: 10000 }} />
+                      <TextField label="Descripción (reglas oficiales)" helperText="Este texto es el reglamento que se publicará y se usará para generar PDF o Word." value={metadata.description} onChange={(event) => setMetadata({ ...metadata, description: event.target.value })} multiline minRows={10} inputProps={{ maxLength: 100000 }} />
                     </Stack>
                   ) : (
                     <>
                       <Typography variant="h5" component="h2">{period.title} · {period.year}</Typography>
-                      <Typography sx={{ mt: 1, whiteSpace: "pre-wrap" }}>{period.description || "Sin descripción general."}</Typography>
+                      <Typography variant="subtitle1" fontWeight={700} sx={{ mt: 2 }}>Reglas</Typography>
+                      <Typography sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}>{period.description || period.content || "El texto de las reglas aún no está disponible."}</Typography>
                     </>
                   )}
                   <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ mt: 2, gap: 1 }}>
@@ -420,11 +426,11 @@ export default function Rules() {
                     {metadataEditing ? (
                       <>
                         <Button variant="contained" disabled={busy} onClick={saveMetadata}>Guardar</Button>
-                        <Button onClick={() => { setMetadataEditing(false); setMetadata({ title: period.title, description: period.description || "" }); }}>Cancelar</Button>
+                        <Button onClick={() => { setMetadataEditing(false); setMetadata({ title: period.title, description: period.description || period.content || "" }); }}>Cancelar</Button>
                       </>
                     ) : (
                       <>
-                        {period.canModify && <Button onClick={() => setMetadataEditing(true)}>Editar datos</Button>}
+                        {period.canModify && <Button onClick={() => setMetadataEditing(true)}>Editar reglas</Button>}
                         <Button color="error" onClick={deleteRules} disabled={busy}>Eliminar regla</Button>
                       </>
                     )}
@@ -440,14 +446,9 @@ export default function Rules() {
                 <CardContent>
                   <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
                     <Typography variant="h6" component="h2">Documento oficial</Typography>
-                    {isAdmin && period.canModify && (
-                      <>
-                        <input ref={fileInput} hidden type="file" accept="application/pdf,.pdf" onChange={uploadPdf} />
-                        <Button startIcon={<UploadFileIcon />} onClick={() => fileInput.current?.click()} disabled={busy}>Cargar PDF</Button>
-                      </>
-                    )}
+                    {isAdmin && period.canModify && <Button startIcon={<SaveIcon />} onClick={saveVersion} disabled={busy || !(period.content || period.description)?.trim()}>Guardar versión</Button>}
                   </Stack>
-                  {!period.versions.length && <Alert severity="info" sx={{ mt: 2 }}>Aún no se ha cargado un PDF.</Alert>}
+                  {!period.versions.length && <Alert severity="info" sx={{ mt: 2 }}>Aún no hay versiones generadas. El PDF y el Word se crearán desde el contenido de las reglas.</Alert>}
                   {!!period.versions.length && (
                     <Stack spacing={1} sx={{ mt: 2 }}>
                       {period.versions.map((version) => (
@@ -457,12 +458,13 @@ export default function Rules() {
                               <Typography fontWeight={700}>Versión {version.version} · {version.fileName}</Typography>
                               <Typography variant="body2" color="text.secondary">
                                 {version.status === "BORRADOR" ? "Borrador" : `Publicada: ${dateLabel(version.publishedAt)}`}
-                                {" · "}{Math.ceil(version.fileSize / 1024)} KB
+                                {version.fileSize ? ` · ${Math.ceil(version.fileSize / 1024)} KB` : " · Documento generado desde el contenido"}
                               </Typography>
                             </Box>
                             <Stack direction="row" flexWrap="wrap">
                               <Button size="small" onClick={() => showPdf(version.id)}>Ver PDF</Button>
-                              <Button size="small" startIcon={<DownloadIcon />} onClick={() => showPdf(version.id, true)}>Descargar</Button>
+                              <Button size="small" startIcon={<DownloadIcon />} onClick={() => showPdf(version.id, true)}>PDF</Button>
+                              {!!version.content?.trim() && <Button size="small" startIcon={<DownloadIcon />} onClick={() => downloadWord(version)}>Word</Button>}
                               {isAdmin && period.canModify && (
                                 <Button size="small" color="error" onClick={() => deleteVersion(version)}>Eliminar</Button>
                               )}
@@ -473,14 +475,22 @@ export default function Rules() {
                     </Stack>
                   )}
                   {isAdmin && (
-                    <Button variant="contained" sx={{ mt: 2 }} disabled={busy || !period.versions.length || !currentContactCount} onClick={publishRules}>
+                    <Button variant="contained" sx={{ mt: 2 }} disabled={busy} onClick={publishRules}>
                       {period.publishedAt ? "Publicar / verificar publicación" : "Publicar reglas"}
                     </Button>
                   )}
-                  {isAdmin && (!period.versions.length || !currentContactCount) && (
+                  {isAdmin && (!(period.content || period.description)?.trim() || !currentContactCount) && (
                     <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                      Para publicar, cargue un PDF y asegúrese de que haya al menos un contacto activo con rol Administrador.
+                      La publicación requiere texto en Descripción y un contacto activo con rol Administrador. Al vencer el plazo de 30 días se publicará automáticamente cuando se cumplan ambos requisitos. No es obligatorio cargar archivos PDF o Word.
                     </Typography>
+                  )}
+                  {isAdmin && !period.publishedAt && (period.content || period.description)?.trim() && currentContactCount > 0 && (
+                    <Alert severity="info" sx={{ mt: 1 }}>
+                      Este borrador se publicará automáticamente al vencer el plazo de modificación. También puedes publicarlo manualmente.
+                    </Alert>
+                  )}
+                  {isAdmin && period.content?.trim() && !currentContactCount && (
+                    <Alert severity="warning" sx={{ mt: 1 }}>No se publicará automáticamente hasta asignar un contacto activo con rol Administrador.</Alert>
                   )}
                   {activeVersion && (
                     <Box sx={{ mt: 2 }}>
@@ -571,7 +581,7 @@ export default function Rules() {
                 </Select>
               </FormControl>
               <TextField required label="Título de la vigencia" value={newRule.title} onChange={(event) => setNewRule({ ...newRule, title: event.target.value })} inputProps={{ maxLength: 160 }} />
-              <TextField label="Descripción general" value={newRule.description} onChange={(event) => setNewRule({ ...newRule, description: event.target.value })} multiline minRows={2} inputProps={{ maxLength: 10000 }} />
+              <TextField label="Descripción (reglas oficiales)" helperText="Este texto será la regla que se publicará. Los formatos PDF o Word no necesitan cargarse." value={newRule.description} onChange={(event) => setNewRule({ ...newRule, description: event.target.value })} multiline minRows={10} inputProps={{ maxLength: 100000 }} />
               <Typography variant="subtitle1" fontWeight={700}>Contacto principal para consultas</Typography>
               <ContactFields
                 form={newRule.contact}

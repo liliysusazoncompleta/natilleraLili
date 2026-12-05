@@ -13,3 +13,11 @@ api.interceptors.request.use((config) => {
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
+
+api.interceptors.response.use((response) => {
+  const method = response.config.method?.toLowerCase();
+  if (["post", "put", "patch", "delete"].includes(method)) {
+    window.dispatchEvent(new Event("natillera:data-changed"));
+  }
+  return response;
+});

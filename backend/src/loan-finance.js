@@ -81,3 +81,108 @@ export function allocatePayment(amount, balance, pendingInterest) {
     pendingInterest: roundMoney(interestBalance - interest)
   };
 }
+
+export function inferPaymentConcept(payment) {
+  const interest = roundMoney(Number(payment.interest || 0));
+  const principal = roundMoney(Number(payment.principal || 0));
+  if (interest > 0 && principal > 0) return "AUTO";
+  if (interest > 0) return "INTERES";
+  if (principal > 0) return "CAPITAL";
+  return "AUTO";
+}
+
+export function allocatePaymentByConcept(amount, balance, pendingInterest, concept) {
+  if (concept === "AUTO") return allocatePayment(amount, balance, pendingInterest);
+  const value = roundMoney(Number(amount));
+  const capitalBalance = roundMoney(Number(balance));
+  const interestBalance = roundMoney(Number(pendingInterest));
+  if (concept === "INTERES") {
+    if (value > interestBalance) return null;
+    return {
+      amount: value,
+      interest: value,
+      principal: 0,
+      balance: capitalBalance,
+      pendingInterest: roundMoney(interestBalance - value)
+    };
+  }
+  if (concept === "CAPITAL") {
+    if (value > capitalBalance) return null;
+    return {
+      amount: value,
+      interest: 0,
+      principal: value,
+      balance: roundMoney(capitalBalance - value),
+      pendingInterest: interestBalance
+    };
+  }
+  return null;
+}
+
+export function recalculateLoanLedger({ principal, rate, date, anchorAt, payments, now = new Date() }) {
+  const disbursedAt = new Date(date);
+  const firstDueAt = new Date(anchorAt);
+  const asOf = new Date(now);
+  let balance = roundMoney(Number(principal));
+  let pendingInterest = 0;
+  let generatedInterest = 0;
+  let lastInterestAt = disbursedAt;
+  let period = 0;
+  let dueAt = addMonthsClamped(firstDueAt, period);
+  const activePayments = payments
+    .filter((payment) => !payment.annulledAt)
+    .sort((left, right) =>
+      new Date(left.date) - new Date(right.date) ||
+      new Date(left.createdAt) - new Date(right.createdAt) ||
+      String(left.id).localeCompare(String(right.id))
+    );
+
+  function accrueThrough(cutoff) {
+    while (dueAt <= cutoff) {
+      const interest = roundMoney(balance * Number(rate) / 100);
+      generatedInterest = roundMoney(generatedInterest + interest);
+      pendingInterest = roundMoney(pendingInterest + interest);
+      lastInterestAt = dueAt;
+      period += 1;
+      dueAt = addMonthsClamped(firstDueAt, period);
+    }
+  }
+
+  const ledger = [];
+  for (const payment of activePayments) {
+    const paidAt = new Date(payment.date);
+    const paidDay = Date.UTC(paidAt.getUTCFullYear(), paidAt.getUTCMonth(), paidAt.getUTCDate());
+    const disbursedDay = Date.UTC(disbursedAt.getUTCFullYear(), disbursedAt.getUTCMonth(), disbursedAt.getUTCDate());
+    const asOfDay = Date.UTC(asOf.getUTCFullYear(), asOf.getUTCMonth(), asOf.getUTCDate());
+    if (!Number.isFinite(paidAt.getTime()) || paidDay < disbursedDay || paidDay > asOfDay) {
+      throw Object.assign(new Error("La fecha del pago debe ser válida, posterior al desembolso y no futura"), { status: 400 });
+    }
+    accrueThrough(paidAt);
+    const concept = payment.concept || inferPaymentConcept(payment);
+    const allocation = allocatePaymentByConcept(payment.amount, balance, pendingInterest, concept);
+    if (!allocation) {
+      const description = concept === "INTERES" ? "los intereses vencidos disponibles" : concept === "CAPITAL" ? "el capital pendiente" : "el capital y los intereses vencidos disponibles";
+      throw Object.assign(new Error(`El pago del ${paidAt.toISOString().slice(0, 10)} supera ${description}`), { status: 409 });
+    }
+    ledger.push({
+      id: payment.id,
+      amount: allocation.amount,
+      interest: allocation.interest,
+      principal: allocation.principal,
+      previousBalance: balance,
+      newBalance: allocation.balance
+    });
+    balance = allocation.balance;
+    pendingInterest = allocation.pendingInterest;
+  }
+
+  accrueThrough(asOf);
+  return {
+    balance,
+    pendingInterest,
+    generatedInterest,
+    lastInterestAt,
+    status: balance === 0 && pendingInterest === 0 ? "FINALIZADO" : "ACTIVO",
+    payments: ledger
+  };
+}
