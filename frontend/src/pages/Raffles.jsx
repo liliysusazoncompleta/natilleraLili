@@ -9,6 +9,12 @@ import FilterBar from "../components/FilterBar";
 
 const currency = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 });
 const displayName = (person) => [person?.firstName, person?.lastName].filter(Boolean).join(" ") || "—";
+const comparisonMethodLabel = (method) => ({
+  FIRST_2: "Primeras 2 cifras",
+  LAST_2: "Últimas 2 cifras",
+  FIRST_3: "Primeras 3 cifras",
+  LAST_3: "Últimas 3 cifras"
+})[method] || "";
 const monthNames = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
 
 function initialDrawDates() {
@@ -36,7 +42,14 @@ export default function Raffles() {
   const [drawDates, setDrawDates] = useState(initialDrawDates);
   const [monthlyAmount, setMonthlyAmount] = useState("");
   const [winningNumber, setWinningNumber] = useState("");
+  const [comparisonMethod, setComparisonMethod] = useState("LAST_2");
+  const [tieBreakMode, setTieBreakMode] = useState("");
+  const [manualWinnerMemberId, setManualWinnerMemberId] = useState("");
+  const [drawPreview, setDrawPreview] = useState(null);
+  const [correctionReason, setCorrectionReason] = useState("");
+  const [correctionComments, setCorrectionComments] = useState("");
   const [drawDate, setDrawDate] = useState("");
+  const [reopenOpen, setReopenOpen] = useState(false);
   const [paymentEntry, setPaymentEntry] = useState(null);
   const [paymentDate, setPaymentDate] = useState("");
   const [loading, setLoading] = useState(true);
@@ -182,6 +195,24 @@ export default function Raffles() {
     }
   }
 
+  async function requestDrawPreview(options = {}) {
+    setSaving(true);
+    setError("");
+    try {
+      const { data } = await api.post(`/rifas-mensuales/${selectedMonth.id}/prevalidar`, {
+        winningNumber: winningNumber.trim(),
+        comparisonMethod,
+        tieBreakMode: options.tieBreakMode ?? tieBreakMode,
+        manualWinnerMemberId: options.manualWinnerMemberId ?? manualWinnerMemberId
+      });
+      setDrawPreview(data);
+    } catch (err) {
+      setError(err.response?.data?.error || "No fue posible prevalidar el sorteo");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function closeDraw(event) {
     event.preventDefault();
     setSaving(true);
@@ -189,15 +220,44 @@ export default function Raffles() {
     setNotice("");
     try {
       const { data } = await api.post(`/rifas-mensuales/${selectedMonth.id}/sortear`, {
-        winningNumber: winningNumber.trim() || null
+        winningNumber: winningNumber.trim(),
+        comparisonMethod,
+        tieBreakMode,
+        manualWinnerMemberId,
+        previewToken: drawPreview?.previewToken,
+        correctionReason: selectedMonth.correctionReason || null,
+        correctionComments: selectedMonth.correctionComments || null
       });
       setDrawOpen(false);
-      setNotice(data.winner
-        ? `Sorteo cerrado. Ganador: ${displayName(data.winner)}. Premio asignado: ${currency.format(Number(data.prize))}.`
-        : `Sorteo cerrado sin ganador${data.winningNumber ? `; número sorteado: ${data.winningNumber}` : ""}. Se asignó el 3 % a los administradores y el resto a quienes pagaron a tiempo.`);
+      setDrawPreview(null);
+      setNotice(data.winnerCount > 1
+        ? `Sorteo cerrado con ${data.winnerCount} ganadores. El premio neto se dividió en partes iguales.`
+        : data.winnerCount === 1
+          ? `Sorteo cerrado. Ganador: ${displayName(data.winner)}. Premio asignado: ${currency.format(Number(data.prize))}.`
+          : `Sorteo cerrado sin coincidencias. Se asignó la comisión configurada y el resto a quienes pagaron a tiempo.`);
       await load();
     } catch (err) {
       setError(err.response?.data?.error || "No fue posible cerrar el sorteo");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function reopenDraw(event) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.post(`/rifas-mensuales/${selectedMonth.id}/reabrir`, {
+        reason: correctionReason,
+        comments: correctionComments
+      });
+      setReopenOpen(false);
+      setNotice("Sorteo reabierto. Puede corregir pagos y prevalidar un nuevo resultado.");
+      await load();
+    } catch (err) {
+      setError(err.response?.data?.error || "No fue posible reabrir el sorteo");
     } finally {
       setSaving(false);
     }
@@ -222,7 +282,7 @@ export default function Raffles() {
     }
   }
 
-  const canCloseDraw = selectedMonth && !selectedMonth.finalizedAt && new Date() >= new Date(selectedMonth.drawAt);
+  const canCloseDraw = selectedMonth && !selectedMonth.finalizedAt && selectedVigencia?.status === "ABIERTA" && new Date() >= new Date(selectedMonth.drawAt);
   const ownEntry = selectedMonth?.entries?.[0];
 
   return (
@@ -275,7 +335,7 @@ export default function Raffles() {
               <Typography>Fecha y hora del sorteo: <strong>{new Date(selectedMonth.drawAt).toLocaleString("es-CO")}</strong></Typography>
               <Typography>Recaudado a tiempo{!selectedMonth.finalizedAt ? " (actual)" : ""}: <strong>{currency.format(Number(selectedMonth.finalizedAt ? selectedMonth.collectedAmount : selectedMonth.projection.collectedAmount))}</strong></Typography>
               <Typography>Estado: <strong>{selectedMonth.finalizedAt ? "Sorteo cerrado" : "Sorteo abierto"}</strong></Typography>
-              {!selectedMonth.finalizedAt && (
+              {!selectedMonth.finalizedAt && selectedVigencia?.status === "ABIERTA" && (
                 <Button
                   variant="outlined"
                   onClick={() => {
@@ -290,17 +350,40 @@ export default function Raffles() {
               {selectedMonth.finalizedAt && (
                 <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
                   <Typography>
-                    Resultado: <strong>{selectedMonth.winner
-                      ? `${displayName(selectedMonth.winner)}${selectedMonth.winner.raffleNumber ? ` · Número ${selectedMonth.winner.raffleNumber}` : ""} · Premio ${currency.format(Number(selectedMonth.prize))}`
-                      : "Sorteo cerrado sin ganador"}</strong>
+                    Resultado: <strong>{selectedMonth.winnerCount > 1
+                      ? `${selectedMonth.winnerCount} ganadores`
+                      : selectedMonth.winner
+                        ? `${displayName(selectedMonth.winner)}${selectedMonth.winner.raffleNumber ? ` · Número ${selectedMonth.winner.raffleNumber}` : ""} · Premio ${currency.format(Number(selectedMonth.prize))}`
+                        : "Sorteo cerrado sin ganador"}</strong>
                   </Typography>
-                  {!selectedMonth.hasWinner && selectedMonth.winningNumber && (
-                    <Chip size="small" color="info" variant="outlined" label={`Número sorteado: ${selectedMonth.winningNumber}`} />
-                  )}
+                  {selectedMonth.winningNumber && <Chip size="small" color="info" variant="outlined" label={`Número oficial: ${selectedMonth.winningNumber} · ${comparisonMethodLabel(selectedMonth.comparisonMethod)}`} />}
+                  {selectedMonth.winners?.map((winner) => (
+                    <Chip key={winner.id} size="small" color="success" label={`${displayName(winner.member)} · ${currency.format(Number(winner.amount))}`} />
+                  ))}
                 </Box>
               )}
-              {canCloseDraw && <Button variant="contained" onClick={() => { setWinningNumber(""); setDrawOpen(true); }}>Cerrar sorteo</Button>}
+              {canCloseDraw && (
+                <Button variant="contained" onClick={() => {
+                  setWinningNumber("");
+                  setComparisonMethod("LAST_2");
+                  setTieBreakMode("");
+                  setManualWinnerMemberId("");
+                  setDrawPreview(null);
+                  setDrawOpen(true);
+                }}>Cerrar sorteo</Button>
+              )}
+              {isAdmin && selectedMonth.finalizedAt && selectedVigencia?.status === "ABIERTA" && (
+                <Button variant="outlined" color="warning" onClick={() => {
+                  setCorrectionReason("");
+                  setCorrectionComments("");
+                  setError("");
+                  setReopenOpen(true);
+                }}>Reabrir sorteo</Button>
+              )}
             </Card>
+          )}
+          {isAdmin && selectedVigencia?.status !== "ABIERTA" && (
+            <Alert severity="info" sx={{ mb: 2 }}>No es posible modificar sorteos porque la vigencia se encuentra cerrada.</Alert>
           )}
 
           {isAdmin && selectedMonth && (
@@ -308,7 +391,7 @@ export default function Raffles() {
               <Typography variant="h6">{selectedMonth.finalizedAt ? "Distribución registrada" : "Distribución estimada con los pagos actuales"}</Typography>
               {!selectedMonth.finalizedAt ? (
                 <>
-                  <Typography>Si hay ganador: administradores ({selectedMonth.vigencia.raffleCommissionPercent}%): <strong>{currency.format(Number(selectedMonth.projection.adminCommission))}</strong> · Ganador: <strong>{currency.format(Number(selectedMonth.projection.winnerAmount))}</strong></Typography>
+                  <Typography>Si hay ganador: administradores ({selectedMonth.vigencia.raffleCommissionPercent}%): <strong>{currency.format(Number(selectedMonth.projection.adminCommission))}</strong> · Premio neto{selectedMonth.vigencia.allowMultipleRaffleWinners ? " entre ganadores" : ""}: <strong>{currency.format(Number(selectedMonth.projection.winnerAmount))}</strong></Typography>
                   <Typography>Si no hay ganador: administradores ({selectedMonth.vigencia.raffleCommissionPercent}%): <strong>{currency.format(Number(selectedMonth.projection.adminCommission))}</strong> · Para repartir entre {selectedMonth.projection.eligibleCount} participantes al día: <strong>{currency.format(Number(selectedMonth.projection.noWinnerAmount))}</strong></Typography>
                   {selectedMonth.projection.noWinnerShares.length > 0 && (
                     <Typography variant="body2">Reparto estimado: {selectedMonth.projection.noWinnerShares.map((share) => {
@@ -321,7 +404,7 @@ export default function Raffles() {
               ) : (
                 <>
                   <Typography>Para administradores: <strong>{currency.format(Number(selectedMonth.adminCommission))}</strong></Typography>
-                  <Typography>{selectedMonth.winner ? "Para el ganador" : "Repartido entre participantes"}: <strong>{currency.format(selectedMonth.distributions.filter((item) => ["GANADOR", "SOCIO"].includes(item.type)).reduce((sum, item) => sum + Number(item.amount), 0))}</strong></Typography>
+                  <Typography>{selectedMonth.winnerCount > 1 ? `Para ${selectedMonth.winnerCount} ganadores (dividido en partes iguales)` : selectedMonth.winner ? "Para el ganador" : "Repartido entre participantes"}: <strong>{currency.format(selectedMonth.distributions.filter((item) => ["GANADOR", "SOCIO"].includes(item.type)).reduce((sum, item) => sum + Number(item.amount), 0))}</strong></Typography>
                   {selectedMonth.distributions.map((item) => (
                     <Typography variant="body2" key={item.id}>{item.type === "ADMINISTRADOR" ? "Administrador" : item.type === "GANADOR" ? "Ganador" : "Socio"} · {displayName(item.user || item.member)}: {currency.format(Number(item.amount))}</Typography>
                   ))}
@@ -359,14 +442,14 @@ export default function Raffles() {
                       <TableCell>{entry.paidAt ? new Date(entry.paidAt).toLocaleString("es-CO") : "—"}</TableCell>
                       <TableCell>{entry.eligible ? "Sí" : "No"}</TableCell>
                       <TableCell>
-                        {entry.paidAt && !selectedMonth.finalizedAt && (
+                        {entry.paidAt && !selectedMonth.finalizedAt && selectedVigencia?.status === "ABIERTA" && (
                           <Button size="small" disabled={saving} onClick={() => openPaymentDate(entry)}>Modificar fecha</Button>
                         )}
-                        {entry.paidAt && !selectedMonth.finalizedAt && (
+                        {entry.paidAt && !selectedMonth.finalizedAt && selectedVigencia?.status === "ABIERTA" && (
                           <Button size="small" color="error" disabled={saving} onClick={() => annulPayment(entry)}>Anular pago</Button>
                         )}
                         {!entry.paidAt && ["PENDIENTE", "DESCUENTO PARCIAL"].includes(entry.status) &&
-                          !selectedMonth.finalizedAt && (
+                          !selectedMonth.finalizedAt && selectedVigencia?.status === "ABIERTA" && (
                           <Button size="small" disabled={saving} onClick={() => openPaymentDate(entry)}>Registrar pago</Button>
                         )}
                       </TableCell>
@@ -392,6 +475,7 @@ export default function Raffles() {
               {selectedMonth.finalizedAt && (
                 <Typography>
                   Resultado: <strong>{
+                    selectedMonth.winners?.some((winner) => winner.memberId === ownEntry.memberId) ||
                     selectedMonth.winnerMemberId === ownEntry.memberId
                       ? "Ganaste"
                       : selectedMonth.hasWinner
@@ -470,22 +554,113 @@ export default function Raffles() {
 
       <Dialog open={drawOpen} onClose={() => !saving && setDrawOpen(false)} fullWidth maxWidth="sm">
         <Box component="form" onSubmit={closeDraw}>
-          <DialogTitle>Cerrar sorteo mensual</DialogTitle>
+          <DialogTitle>Resultado del sorteo</DialogTitle>
           <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
+            {error && <Alert severity="error">{error}</Alert>}
             <Alert severity="info">
-              Solo socios activos con la cuota pagada antes del sorteo participan. El 3 % se asigna a los administradores; si no hubo ganador, el resto se reparte entre esos participantes.
+              Solo participan socios activos de esta vigencia con la cuota pagada antes de la fecha del sorteo. La comisión administrativa configurada se aplica antes de distribuir el premio.
             </Alert>
             <TextField
-              label="Número sorteado (opcional)"
+              required
+              label="Número ganador oficial"
               value={winningNumber}
-              onChange={(event) => setWinningNumber(event.target.value)}
+              disabled={Boolean(drawPreview)}
+              onChange={(event) => setWinningNumber(event.target.value.replace(/\D/g, "").slice(0, 20))}
               inputProps={{ maxLength: 20 }}
-              helperText="Ingrese el número que salió sorteado. Si ningún participante elegible tiene ese número, se registrará como número sorteado sin ganador. Puede dejarlo vacío."
+              helperText="Ingrese el número oficial del sorteo."
             />
+            <TextField select required label="Método de comparación" value={comparisonMethod} disabled={Boolean(drawPreview)} onChange={(event) => setComparisonMethod(event.target.value)}>
+              <MenuItem value="FIRST_2">Primeras 2 cifras</MenuItem>
+              <MenuItem value="LAST_2">Últimas 2 cifras</MenuItem>
+              <MenuItem value="FIRST_3">Primeras 3 cifras</MenuItem>
+              <MenuItem value="LAST_3">Últimas 3 cifras</MenuItem>
+            </TextField>
+            {drawPreview && (
+              <>
+                <Typography variant="h6">Prevalidación</Typography>
+                <Typography>Número ganador ingresado: <strong>{drawPreview.winningNumber}</strong></Typography>
+                <Typography>Método de validación: <strong>{drawPreview.comparisonLabel}</strong></Typography>
+                <Typography>Coincidencias elegibles encontradas: <strong>{drawPreview.matches.length}</strong></Typography>
+                <Typography>
+                  Regla aplicada: <strong>{
+                    drawPreview.selectionRule === "MULTIPLE_WINNERS" ? "Múltiples ganadores permitidos" :
+                      drawPreview.selectionRule === "MOST_EXACT_THEN_OLDEST" ? "Ganador único por coincidencia más exacta y antigüedad de registro" :
+                        drawPreview.selectionRule === "MANUAL_TIE_BREAK" ? "Desempate manual auditado" :
+                          drawPreview.selectionRule === "RANDOM_TIE_BREAK" ? "Desempate aleatorio auditado" :
+                            drawPreview.selectionRule === "NO_WINNER" ? "Sin coincidencias elegibles" :
+                              "Desempate pendiente"
+                  }</strong>
+                </Typography>
+                {drawPreview.matches.length > 0 ? drawPreview.matches.map((entry) => (
+                  <Typography key={entry.memberId} variant="body2">
+                    {displayName(entry.member)} · {entry.member.raffleNumber} · {entry.matchingPositions} cifras exactas por posición
+                    {entry.member.raffleNumberRegisteredAt && ` · Número registrado ${new Date(entry.member.raffleNumberRegisteredAt).toLocaleString("es-CO")}`}
+                  </Typography>
+                )) : <Alert severity="warning">No hay coincidencias elegibles; el resto se distribuirá entre los participantes que pagaron a tiempo.</Alert>}
+                {drawPreview.tieCandidates.length > 1 && (
+                  <>
+                    <Alert severity="warning">Persiste un empate después de comparar exactitud y antigüedad. Seleccione un desempate; la decisión quedará auditada.</Alert>
+                    <TextField select label="Desempate excepcional" value={tieBreakMode} onChange={(event) => {
+                      const mode = event.target.value;
+                      setTieBreakMode(mode);
+                      setManualWinnerMemberId("");
+                      requestDrawPreview({ tieBreakMode: mode, manualWinnerMemberId: "" });
+                    }}>
+                      <MenuItem value="MANUAL">Seleccionar manualmente</MenuItem>
+                      <MenuItem value="RANDOM">Sorteo automático entre empatados</MenuItem>
+                    </TextField>
+                    {tieBreakMode === "MANUAL" && (
+                      <TextField select label="Ganador manual" value={manualWinnerMemberId} onChange={(event) => {
+                        const memberId = event.target.value;
+                        setManualWinnerMemberId(memberId);
+                        requestDrawPreview({ tieBreakMode, manualWinnerMemberId: memberId });
+                      }}>
+                        {drawPreview.tieCandidates.map((entry) => (
+                          <MenuItem key={entry.memberId} value={entry.memberId}>{displayName(entry.member)} · {entry.member.raffleNumber}</MenuItem>
+                        ))}
+                      </TextField>
+                    )}
+                  </>
+                )}
+              </>
+            )}
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setDrawOpen(false)} disabled={saving}>Cancelar</Button>
-            <Button type="submit" variant="contained" disabled={saving}>{saving ? "Guardando..." : "Confirmar sorteo"}</Button>
+            <Button onClick={() => { setDrawOpen(false); setDrawPreview(null); }} disabled={saving}>Cancelar</Button>
+            {drawPreview ? (
+              <>
+                <Button onClick={() => {
+                  setDrawPreview(null);
+                  setTieBreakMode("");
+                  setManualWinnerMemberId("");
+                }} disabled={saving}>Modificar datos</Button>
+                <Button type="submit" variant="contained" disabled={saving || drawPreview.selectionRule === "TIE_REQUIRES_DECISION"}>
+                  {saving ? "Guardando..." : "Confirmar y cerrar sorteo"}
+                </Button>
+              </>
+            ) : (
+              <Button type="button" variant="contained" disabled={saving || !winningNumber} onClick={() => requestDrawPreview()}>
+                {saving ? "Consultando..." : "Previsualizar coincidencias"}
+              </Button>
+            )}
+          </DialogActions>
+        </Box>
+      </Dialog>
+
+      <Dialog open={reopenOpen} onClose={() => !saving && setReopenOpen(false)} fullWidth maxWidth="sm">
+        <Box component="form" onSubmit={reopenDraw}>
+          <DialogTitle>Reabrir sorteo cerrado</DialogTitle>
+          <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
+            {error && <Alert severity="error">{error}</Alert>}
+            <Alert severity="warning">La distribución vigente se retirará y se recalculará al cerrar nuevamente. El resultado previo quedará preservado en la auditoría.</Alert>
+            <TextField required label="Motivo de corrección" value={correctionReason} inputProps={{ minLength: 5, maxLength: 500 }} onChange={(event) => setCorrectionReason(event.target.value)} />
+            <TextField multiline minRows={3} label="Comentarios del administrador (opcional)" value={correctionComments} inputProps={{ maxLength: 2000 }} onChange={(event) => setCorrectionComments(event.target.value)} />
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setReopenOpen(false)} disabled={saving}>Cancelar</Button>
+            <Button type="submit" variant="contained" color="warning" disabled={saving || correctionReason.trim().length < 5}>
+              {saving ? "Reabriendo..." : "Reabrir sorteo"}
+            </Button>
           </DialogActions>
         </Box>
       </Dialog>

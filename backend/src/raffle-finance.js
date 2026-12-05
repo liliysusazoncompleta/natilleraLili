@@ -98,7 +98,7 @@ function splitEvenly(totalCents, recipients, type, recipientKey) {
   }).filter((distribution) => Number(distribution.amount) > 0);
 }
 
-export function calculateRaffleDistribution({ collectedAmount, winner, members, administrators, commissionPercent = 3 }) {
+export function calculateRaffleDistribution({ collectedAmount, winner, winners, members, administrators, commissionPercent = 3 }) {
   const collectedCents = toCents(collectedAmount);
   const percent = Number(commissionPercent);
   if (!Number.isFinite(percent) || percent < 0 || percent > 100 || Math.round(percent * 100) !== percent * 100) {
@@ -108,12 +108,11 @@ export function calculateRaffleDistribution({ collectedAmount, winner, members, 
   const memberCents = collectedCents - commissionCents;
   const adminDistributions = splitEvenly(commissionCents, administrators, "ADMINISTRADOR", "userId");
 
-  if (winner) {
+  const winnerList = winners || (winner ? [winner] : []);
+  if (winnerList.length) {
     const distributions = [
       ...adminDistributions,
-      ...(memberCents > 0
-        ? [{ memberId: winner.id, type: "GANADOR", amount: fromCents(memberCents) }]
-        : [])
+      ...splitEvenly(memberCents, winnerList, "GANADOR", "memberId")
     ];
 
     return {

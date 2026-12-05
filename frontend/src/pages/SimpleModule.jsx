@@ -47,7 +47,8 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
       lastPaymentDate: dateInputValue(item.lastPaymentDate),
       activityCommissionPercent: String(item.activityCommissionPercent),
       loanCommissionPercent: String(item.loanCommissionPercent),
-      raffleCommissionPercent: String(item.raffleCommissionPercent)
+      raffleCommissionPercent: String(item.raffleCommissionPercent),
+      allowMultipleRaffleWinners: String(item.allowMultipleRaffleWinners)
     };
     setError("");
     setEditing(item);
@@ -245,7 +246,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
     ? (endpoint === "/prestamos"
       ? ["borrowerName", "memberId", "type", "date", "principal", "balance", "generatedInterest", "pendingInterest", "rate", "status"].filter((key) => key in items[0])
       : endpoint === "/vigencias"
-        ? ["year", "status", "collectionFrequencyDays", "startDate", "lastPaymentDate", "activityCommissionPercent", "loanCommissionPercent", "raffleCommissionPercent"].filter((key) => key in items[0])
+        ? ["year", "status", "collectionFrequencyDays", "startDate", "lastPaymentDate", "activityCommissionPercent", "loanCommissionPercent", "raffleCommissionPercent", "allowMultipleRaffleWinners"].filter((key) => key in items[0])
         : Object.keys(items[0]).filter((key) => !isInternalIdentifierField(key) && typeof items[0][key] !== "object").slice(0, 6))
     : [];
 

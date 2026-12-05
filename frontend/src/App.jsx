@@ -86,7 +86,11 @@ export default function App() {
           { name: "lastPaymentDate", label: "Fecha del último pago de la vigencia", type: "date" },
           { name: "activityCommissionPercent", label: "Comisión por actividades", type: "number", defaultValue: 3, inputProps: { min: 0, max: 100, step: 0.01 } },
           { name: "loanCommissionPercent", label: "Comisión por préstamos", type: "number", defaultValue: 3, inputProps: { min: 0, max: 100, step: 0.01 } },
-          { name: "raffleCommissionPercent", label: "Comisión por rifas", type: "number", defaultValue: 3, inputProps: { min: 0, max: 100, step: 0.01 } }
+          { name: "raffleCommissionPercent", label: "Comisión por rifas", type: "number", defaultValue: 3, inputProps: { min: 0, max: 100, step: 0.01 } },
+          { name: "allowMultipleRaffleWinners", label: "Permitir múltiples ganadores", defaultValue: "false", choices: [
+            { value: "false", label: "No" },
+            { value: "true", label: "Sí" }
+          ] }
         ]} filterConfig={[
           { name: "search", label: "Buscar vigencia" },
           { name: "status", label: "Estado", options: [

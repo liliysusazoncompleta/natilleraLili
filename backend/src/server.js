@@ -6,6 +6,7 @@ import rateLimit from "express-rate-limit";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
+import { Buffer } from "node:buffer";
 import cron from "node-cron";
 import swaggerUi from "swagger-ui-express";
 import PDFDocument from "pdfkit";
@@ -31,13 +32,20 @@ import {
   normalizeRafflePaymentDate,
   planRaffleSchedule,
   projectRaffleDistribution,
-  resolveRaffleWinner,
   sumRaffleAmounts
 } from "./raffle-finance.js";
+import { assertRaffleCanReopen, assertRaffleVigenciaOpen, findRaffleMatches, raffleComparisonMethods, resolveRaffleSelection } from "./raffle-results.js";
 
 const app = express();
 const prisma = new PrismaClient();
 const { port, jwtSecret, corsOrigins } = createAppConfig();
+
+function normalizeMemberRaffleNumber(value) {
+  const raffleNumber = String(value ?? "").trim();
+  if (!raffleNumber) return null;
+  if (!/^\d{2,4}$/.test(raffleNumber)) throw new RangeError("El número de rifa debe contener entre 2 y 4 cifras");
+  return raffleNumber;
+}
 
 app.use(helmet());
 app.use(cors({
@@ -1200,7 +1208,8 @@ app.post("/api/vigencias", requirePermission("vigencias", "crear"), requireAdmin
         lastPaymentDate: req.body.lastPaymentDate,
         activityCommissionPercent: req.body.activityCommissionPercent,
         loanCommissionPercent: req.body.loanCommissionPercent,
-        raffleCommissionPercent: req.body.raffleCommissionPercent
+        raffleCommissionPercent: req.body.raffleCommissionPercent,
+        allowMultipleRaffleWinners: req.body.allowMultipleRaffleWinners
       });
     } catch (error) {
       return res.status(400).json({ error: error.message });
@@ -1213,7 +1222,8 @@ app.post("/api/vigencias", requirePermission("vigencias", "crear"), requireAdmin
       lastPaymentDate: item.lastPaymentDate,
       activityCommissionPercent: item.activityCommissionPercent,
       loanCommissionPercent: item.loanCommissionPercent,
-      raffleCommissionPercent: item.raffleCommissionPercent
+      raffleCommissionPercent: item.raffleCommissionPercent,
+      allowMultipleRaffleWinners: item.allowMultipleRaffleWinners
     });
     res.status(201).json(item);
   } catch (error) { next(error); }
@@ -1233,7 +1243,8 @@ app.patch("/api/vigencias/:id", requirePermission("vigencias", "editar"), requir
         lastPaymentDate: req.body.lastPaymentDate ?? existing.lastPaymentDate,
         activityCommissionPercent: req.body.activityCommissionPercent ?? existing.activityCommissionPercent,
         loanCommissionPercent: req.body.loanCommissionPercent ?? existing.loanCommissionPercent,
-        raffleCommissionPercent: req.body.raffleCommissionPercent ?? existing.raffleCommissionPercent
+        raffleCommissionPercent: req.body.raffleCommissionPercent ?? existing.raffleCommissionPercent,
+        allowMultipleRaffleWinners: req.body.allowMultipleRaffleWinners ?? existing.allowMultipleRaffleWinners
       });
     } catch (error) {
       return res.status(400).json({ error: error.message });
@@ -1256,7 +1267,8 @@ app.patch("/api/vigencias/:id", requirePermission("vigencias", "editar"), requir
       lastPaymentDate: item.lastPaymentDate,
       activityCommissionPercent: item.activityCommissionPercent,
       loanCommissionPercent: item.loanCommissionPercent,
-      raffleCommissionPercent: item.raffleCommissionPercent
+      raffleCommissionPercent: item.raffleCommissionPercent,
+      allowMultipleRaffleWinners: item.allowMultipleRaffleWinners
     });
     res.json(item);
   } catch (error) { next(error); }
@@ -1299,6 +1311,9 @@ app.post("/api/socios", requirePermission("socios", "crear"), requireAdmin, asyn
     if (!req.body.document?.trim() || !req.body.firstName?.trim() || !req.body.lastName?.trim()) {
       return res.status(400).json({ error: "Documento, nombres y apellidos son obligatorios" });
     }
+    let raffleNumber;
+    try { raffleNumber = normalizeMemberRaffleNumber(req.body.raffleNumber); }
+    catch (error) { return res.status(400).json({ error: error.message }); }
     const item = await prisma.$transaction(async (tx) => {
       const member = await tx.member.create({ data: {
         document: req.body.document,
@@ -1308,7 +1323,8 @@ app.post("/api/socios", requirePermission("socios", "crear"), requireAdmin, asyn
         phone: req.body.phone,
         email: req.body.email,
         address: req.body.address,
-        raffleNumber: req.body.raffleNumber,
+        raffleNumber,
+        raffleNumberRegisteredAt: raffleNumber ? new Date() : null,
         role: req.body.role || "SOCIO",
         status: req.body.status || "ACTIVO",
         vigenciaId
@@ -1316,21 +1332,60 @@ app.post("/api/socios", requirePermission("socios", "crear"), requireAdmin, asyn
       if (member.role === "SOCIO") await ensureFutureRaffleEntries(tx, member);
       return member;
     }, { isolationLevel: "Serializable" });
-    await audit(req, "CREATE", "member", item.id, { document: item.document });
+    await audit(req, "CREATE", "member", item.id, { document: item.document, raffleNumber: item.raffleNumber });
     res.status(201).json(item);
-  } catch (error) { next(error); }
+  } catch (error) {
+    if (error.code === "P2002") {
+      const target = Array.isArray(error.meta?.target) ? error.meta.target.join(" ") : String(error.meta?.target || "");
+      return res.status(409).json({
+        error: target.includes("raffleNumber") || target.includes("numero_rifa")
+          ? "Ese número de rifa ya está asignado en la vigencia"
+          : "Ya existe un socio con ese documento o correo"
+      });
+    }
+    next(error);
+  }
 });
 
 app.patch("/api/socios/:id", requirePermission("socios", "editar"), requireAdmin, async (req, res, next) => {
   try {
-    const item = await prisma.$transaction(async (tx) => {
-      const member = await tx.member.update({ where: { id: req.params.id }, data: req.body });
+    const input = { ...req.body };
+    delete input.raffleNumberRegisteredAt;
+    let raffleNumber;
+    if (Object.hasOwn(req.body, "raffleNumber")) {
+      try { raffleNumber = normalizeMemberRaffleNumber(req.body.raffleNumber); }
+      catch (error) { return res.status(400).json({ error: error.message }); }
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      const current = Object.hasOwn(req.body, "raffleNumber")
+        ? await tx.member.findUnique({ where: { id: req.params.id }, select: { raffleNumber: true, raffleNumberRegisteredAt: true } })
+        : null;
+      const data = Object.hasOwn(req.body, "raffleNumber")
+        ? {
+          ...input,
+          raffleNumber,
+          raffleNumberRegisteredAt: raffleNumber !== current?.raffleNumber
+            ? raffleNumber ? new Date() : null
+            : current.raffleNumberRegisteredAt
+        }
+        : input;
+      const member = await tx.member.update({ where: { id: req.params.id }, data });
       await ensureFutureRaffleEntries(tx, member);
-      return member;
+      return { member, data };
     }, { isolationLevel: "Serializable" });
-    await audit(req, "UPDATE", "member", item.id, req.body);
-    res.json(item);
-  } catch (error) { next(error); }
+    await audit(req, "UPDATE", "member", result.member.id, result.data);
+    res.json(result.member);
+  } catch (error) {
+    if (error.code === "P2002") {
+      const target = Array.isArray(error.meta?.target) ? error.meta.target.join(" ") : String(error.meta?.target || "");
+      return res.status(409).json({
+        error: target.includes("raffleNumber") || target.includes("numero_rifa")
+          ? "Ese número de rifa ya está asignado en la vigencia"
+          : "Ya existe un socio con ese documento o correo"
+      });
+    }
+    next(error);
+  }
 });
 
 app.get("/api/ahorros", requirePermission("ahorros", "consultar"), async (req, res, next) => {
@@ -2657,7 +2712,8 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
         program: {
           include: {
             vigencia: { select: {
-              id: true, year: true, activityCommissionPercent: true, loanCommissionPercent: true, raffleCommissionPercent: true
+              id: true, year: true, status: true, activityCommissionPercent: true, loanCommissionPercent: true,
+              raffleCommissionPercent: true, allowMultipleRaffleWinners: true
             } }
           }
         },
@@ -2671,6 +2727,9 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
                 firstName: true,
                 lastName: true,
                 raffleNumber: true,
+                raffleNumberRegisteredAt: true,
+                createdAt: true,
+                vigenciaId: true,
                 status: true,
                 role: true,
                 deletedAt: true
@@ -2682,7 +2741,7 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
         distributions: {
           where: distributionWhere,
           include: {
-            member: { select: { id: true, firstName: true, lastName: true } },
+            member: { select: { id: true, firstName: true, lastName: true, raffleNumber: true } },
             user: { select: { id: true, firstName: true, lastName: true, email: true } }
           }
         }
@@ -2706,7 +2765,8 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
         error.status = 503;
         throw error;
       }
-      const isOwnWin = month.winnerMemberId === req.memberId;
+      const winningDistributions = month.distributions.filter((item) => item.type === "GANADOR");
+      const isOwnWin = month.winnerMemberId === req.memberId || winningDistributions.some((item) => item.memberId === req.memberId);
       const entries = month.entries.map((entry) => {
         const member = entry.member;
         const hasVigenciaSavings = membersWithVigenciaSavings.has(`${entry.memberId}:${month.program.vigenciaId}`);
@@ -2717,7 +2777,7 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
           ...entry,
           member: { ...member, hasVigenciaSavings },
           status: isPaidOnTime ? "PAGADO" : discount >= Number(entry.amount) ? "DESCONTADO" : discount > 0 ? "DESCUENTO PARCIAL" : entry.paidAt ? "PAGO FUERA DE PLAZO" : "PENDIENTE",
-          eligible: Boolean(isPaidOnTime && member.status === "ACTIVO" && isEligibleRole && !member.deletedAt)
+          eligible: Boolean(isPaidOnTime && member.status === "ACTIVO" && member.vigenciaId === month.program.vigenciaId && isEligibleRole && !member.deletedAt)
         };
       });
       return {
@@ -2726,8 +2786,12 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
         programMonthlyAmount: req.user.role === "SOCIO" ? undefined : month.program.monthlyAmount,
         vigenciaId: month.program.vigenciaId,
         vigencia: month.program.vigencia,
-        hasWinner: Boolean(month.winnerMemberId),
+        hasWinner: winningDistributions.length > 0 || Boolean(month.winnerMemberId),
+        winnerCount: month.winnerCount || winningDistributions.length || (month.winnerMemberId ? 1 : 0),
         winner: req.user.role === "SOCIO" && !isOwnWin ? null : month.winner,
+        winners: req.user.role === "SOCIO"
+          ? winningDistributions.filter((item) => item.memberId === req.memberId)
+          : winningDistributions,
         winnerMemberId: req.user.role === "SOCIO" ? (isOwnWin ? req.memberId : null) : month.winnerMemberId,
         collectedAmount: req.user.role === "SOCIO" ? undefined : month.collectedAmount,
         adminCommission: req.user.role === "SOCIO" ? undefined : month.adminCommission,
@@ -2754,7 +2818,7 @@ app.post("/api/rifas-mensuales/:id/pagos/:memberId", requirePermission("rifas", 
       const entry = await tx.raffleMemberPayment.findUnique({
         where: { raffleMonthId_memberId: { raffleMonthId: req.params.id, memberId: req.params.memberId } },
         include: {
-          raffleMonth: { include: { program: { select: { vigenciaId: true } } } },
+          raffleMonth: { include: { program: { select: { vigenciaId: true, vigencia: { select: { status: true } } } } } },
           member: { select: { id: true, status: true, role: true, deletedAt: true } }
         }
       });
@@ -2763,6 +2827,7 @@ app.post("/api/rifas-mensuales/:id/pagos/:memberId", requirePermission("rifas", 
         error.status = 404;
         throw error;
       }
+      assertRaffleVigenciaOpen(entry.raffleMonth.program.vigencia.status);
       if (entry.raffleMonth.finalizedAt) {
         const error = new Error("El sorteo de este mes ya fue cerrado");
         error.status = 409;
@@ -2829,13 +2894,14 @@ app.patch("/api/rifas-mensuales/:id/pagos/:memberId/fecha", requirePermission("r
     const updated = await prisma.$transaction(async (tx) => {
       const entry = await tx.raffleMemberPayment.findUnique({
         where: { raffleMonthId_memberId: { raffleMonthId: req.params.id, memberId: req.params.memberId } },
-        include: { raffleMonth: true }
+        include: { raffleMonth: { include: { program: { include: { vigencia: { select: { status: true } } } } } } }
       });
       if (!entry) {
         const error = new Error("No existe una cuota de rifa para ese socio y mes");
         error.status = 404;
         throw error;
       }
+      assertRaffleVigenciaOpen(entry.raffleMonth.program.vigencia.status);
       if (entry.raffleMonth.finalizedAt) {
         const error = new Error("No se puede modificar la fecha de pago de un sorteo cerrado");
         error.status = 409;
@@ -2880,13 +2946,14 @@ app.patch("/api/rifas-mensuales/:id/pagos/:memberId/anular", requirePermission("
     const updated = await prisma.$transaction(async (tx) => {
       const entry = await tx.raffleMemberPayment.findUnique({
         where: { raffleMonthId_memberId: { raffleMonthId: req.params.id, memberId: req.params.memberId } },
-        include: { raffleMonth: true }
+        include: { raffleMonth: { include: { program: { include: { vigencia: { select: { status: true } } } } } } }
       });
       if (!entry) {
         const error = new Error("No existe una cuota de rifa para ese socio y mes");
         error.status = 404;
         throw error;
       }
+      assertRaffleVigenciaOpen(entry.raffleMonth.program.vigencia.status);
       if (entry.raffleMonth.finalizedAt) {
         const error = new Error("No se puede anular un pago de un sorteo cerrado");
         error.status = 409;
@@ -2929,9 +2996,11 @@ app.patch("/api/rifas-mensuales/:id/fecha", requirePermission("rifas", "editar")
 
     const month = await prisma.raffleMonth.findUnique({
       where: { id: req.params.id },
-      include: { program: { include: { vigencia: { select: { year: true } } } } }
+      include: { program: { include: { vigencia: { select: { year: true, status: true } } } } }
     });
     if (!month) return res.status(404).json({ error: "No se encontró el sorteo mensual" });
+    try { assertRaffleVigenciaOpen(month.program.vigencia.status); }
+    catch (error) { return res.status(error.status).json({ error: error.message }); }
     if (month.finalizedAt) return res.status(409).json({ error: "No se puede cambiar la fecha de un sorteo ya cerrado" });
     if (!isRaffleDateInVigencia(drawAt, month.program.vigencia.year)) {
       return res.status(400).json({ error: "La nueva fecha debe estar dentro del año de la vigencia" });
@@ -2962,68 +3031,185 @@ app.patch("/api/rifas-mensuales/:id/fecha", requirePermission("rifas", "editar")
   }
 });
 
-app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar"), requireAdmin, async (req, res, next) => {
+async function loadMonthlyRaffleDraw(tx, raffleMonthId, now) {
+  const month = await tx.raffleMonth.findUnique({
+    where: { id: raffleMonthId },
+    include: {
+      program: {
+        select: {
+          vigenciaId: true,
+          vigencia: {
+            select: { status: true, raffleCommissionPercent: true, allowMultipleRaffleWinners: true }
+          }
+        }
+      }
+    }
+  });
+  if (!month) {
+    const error = new Error("No se encontró el sorteo mensual");
+    error.status = 404;
+    throw error;
+  }
+  assertRaffleVigenciaOpen(month.program.vigencia.status);
+  if (month.finalizedAt) {
+    const error = new Error("Este sorteo ya fue cerrado. Reábralo antes de corregirlo.");
+    error.status = 409;
+    throw error;
+  }
+  if (now < month.drawAt) {
+    const error = new Error("El sorteo solo se puede cerrar en la fecha y hora programadas o después");
+    error.status = 409;
+    throw error;
+  }
+  const eligibleEntries = await tx.raffleMemberPayment.findMany({
+    where: {
+      raffleMonthId: month.id,
+      paidAt: { not: null, lt: month.drawAt },
+      member: {
+        vigenciaId: month.program.vigenciaId,
+        status: "ACTIVO",
+        deletedAt: null,
+        OR: [
+          { role: "SOCIO" },
+          { role: "ADMINISTRADOR", savings: { some: { vigenciaId: month.program.vigenciaId, deletedAt: null } } }
+        ]
+      }
+    },
+    include: {
+      member: {
+        select: { id: true, firstName: true, lastName: true, raffleNumber: true, raffleNumberRegisteredAt: true, createdAt: true }
+      }
+    },
+    orderBy: [{ member: { lastName: "asc" } }, { member: { firstName: "asc" } }]
+  });
+  return { month, eligibleEntries };
+}
+
+function prepareMonthlyRafflePreview({ eligibleEntries, winningNumber, comparisonMethod, allowMultipleWinners, tieBreakMode, manualWinnerMemberId, selectedWinnerMemberId }) {
+  const matches = findRaffleMatches(eligibleEntries, winningNumber, comparisonMethod);
+  const selection = resolveRaffleSelection(matches, allowMultipleWinners, {
+    tieBreakMode,
+    manualWinnerMemberId,
+    selectedWinnerMemberId,
+    randomIndex: (length) => crypto.randomInt(length)
+  });
+  return {
+    winningNumber,
+    comparisonMethod,
+    comparisonLabel: raffleComparisonMethods[comparisonMethod].label,
+    comparedDigits: raffleComparisonMethods[comparisonMethod].count,
+    matches: matches.map(({ memberId, member, matchingPositions }) => ({
+      memberId,
+      member,
+      matchingPositions
+    })),
+    winners: selection.winners.map(({ memberId, member, matchingPositions }) => ({
+      memberId,
+      member,
+      matchingPositions
+    })),
+    tieCandidates: selection.tieCandidates.map(({ memberId, member, matchingPositions }) => ({
+      memberId,
+      member,
+      matchingPositions
+    })),
+    selectionRule: selection.rule,
+    allowMultipleWinners
+  };
+}
+
+function monthlyRaffleContextFingerprint(context, preview, administrators) {
+  const eligibleEntries = context.eligibleEntries
+    .map(({ id, memberId, amount, paidAt, member }) => ({
+      id,
+      memberId,
+      amount: String(amount),
+      paidAt: paidAt?.toISOString() || null,
+      raffleNumber: member.raffleNumber,
+      raffleNumberRegisteredAt: member.raffleNumberRegisteredAt?.toISOString() || null,
+      memberCreatedAt: member.createdAt.toISOString()
+    }))
+    .sort((left, right) => left.id.localeCompare(right.id));
+  const matches = preview.matches.map(({ memberId, member, matchingPositions }) => ({
+    memberId,
+    raffleNumber: member.raffleNumber,
+    matchingPositions
+  }));
+  return crypto.createHash("sha256").update(JSON.stringify({
+    eligibleEntries,
+    matches,
+    allowMultipleWinners: context.month.program.vigencia.allowMultipleRaffleWinners,
+    raffleCommissionPercent: String(context.month.program.vigencia.raffleCommissionPercent),
+    administratorIds: administrators.map(({ id }) => id)
+  })).digest("hex");
+}
+
+function signMonthlyRafflePreview(monthId, preview, tieBreakMode, manualWinnerMemberId, context, administrators, now) {
+  const selectedWinnerMemberId = preview.winners[0]?.memberId || null;
+  const payload = Buffer.from(JSON.stringify({
+    monthId,
+    winningNumber: preview.winningNumber,
+    comparisonMethod: preview.comparisonMethod,
+    tieBreakMode: tieBreakMode || null,
+    manualWinnerMemberId: manualWinnerMemberId || null,
+    selectedWinnerMemberId,
+    winnerIds: preview.winners.map(({ memberId }) => memberId),
+    matchCount: preview.matches.length,
+    contextFingerprint: monthlyRaffleContextFingerprint(context, preview, administrators),
+    issuedAt: now.getTime()
+  })).toString("base64url");
+  const signature = crypto.createHmac("sha256", jwtSecret).update(payload).digest("base64url");
+  return `${payload}.${signature}`;
+}
+
+function verifyMonthlyRafflePreview(token, monthId, winningNumber, comparisonMethod, now) {
+  const [payload, signature, extra] = String(token || "").split(".");
+  if (!payload || !signature || extra) {
+    const error = new Error("Previsualice el resultado antes de confirmar el sorteo");
+    error.status = 400;
+    throw error;
+  }
+  const expected = crypto.createHmac("sha256", jwtSecret).update(payload).digest();
+  let actual;
+  try { actual = Buffer.from(signature, "base64url"); }
+  catch { actual = Buffer.alloc(0); }
+  if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
+    const error = new Error("La previsualización no es válida; vuelva a consultar las coincidencias");
+    error.status = 400;
+    throw error;
+  }
+  let claims;
+  try { claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")); }
+  catch {
+    const error = new Error("La previsualización no es válida; vuelva a consultar las coincidencias");
+    error.status = 400;
+    throw error;
+  }
+  if (claims.monthId !== monthId || claims.winningNumber !== winningNumber || claims.comparisonMethod !== comparisonMethod ||
+      !Number.isFinite(claims.issuedAt) || now.getTime() - claims.issuedAt > 10 * 60 * 1000 || claims.issuedAt > now.getTime()) {
+    const error = new Error("La previsualización expiró o los datos cambiaron; vuelva a consultar las coincidencias");
+    error.status = 409;
+    throw error;
+  }
+  return claims;
+}
+
+app.post("/api/rifas-mensuales/:id/prevalidar", requirePermission("rifas", "aprobar"), requireAdmin, async (req, res, next) => {
   try {
     const now = new Date();
-    const winnerMemberId = req.body.winnerMemberId?.trim() || null;
-    const winningNumber = req.body.winningNumber?.trim() || null;
-    if (winningNumber && winningNumber.length > 20) {
-      return res.status(400).json({ error: "El número ganador no puede exceder 20 caracteres" });
-    }
-
+    const winningNumber = String(req.body.winningNumber || "").trim();
+    const comparisonMethod = String(req.body.comparisonMethod || "");
     const result = await prisma.$transaction(async (tx) => {
-      const month = await tx.raffleMonth.findUnique({
-        where: { id: req.params.id },
-        include: { program: { select: { vigenciaId: true, vigencia: { select: { raffleCommissionPercent: true } } } } }
+      const context = await loadMonthlyRaffleDraw(tx, req.params.id, now);
+      const preview = prepareMonthlyRafflePreview({
+        ...context,
+        winningNumber,
+        comparisonMethod,
+        allowMultipleWinners: context.month.program.vigencia.allowMultipleRaffleWinners,
+        tieBreakMode: req.body.tieBreakMode,
+        manualWinnerMemberId: req.body.manualWinnerMemberId
       });
-      if (!month) {
-        const error = new Error("No se encontró el sorteo mensual");
-        error.status = 404;
-        throw error;
-      }
-      if (month.finalizedAt) {
-        const error = new Error("Este sorteo ya fue cerrado");
-        error.status = 409;
-        throw error;
-      }
-      if (now < month.drawAt) {
-        const error = new Error("El sorteo solo se puede cerrar en la fecha y hora programadas o después");
-        error.status = 409;
-        throw error;
-      }
-
-      const eligibleEntries = await tx.raffleMemberPayment.findMany({
-        where: {
-          raffleMonthId: month.id,
-          paidAt: { not: null, lt: month.drawAt },
-          member: {
-            status: "ACTIVO",
-            deletedAt: null,
-            OR: [
-              { role: "SOCIO" },
-              {
-                role: "ADMINISTRADOR",
-                savings: { some: { vigenciaId: month.program.vigenciaId, deletedAt: null } }
-              }
-            ]
-          }
-        },
-        include: { member: { select: { id: true, firstName: true, lastName: true, raffleNumber: true } } },
-        orderBy: [{ member: { lastName: "asc" } }, { member: { firstName: "asc" } }]
-      });
-      const winnerEntry = resolveRaffleWinner(eligibleEntries, winningNumber, winnerMemberId);
-      if (winnerMemberId && !winnerEntry) {
-        const error = new Error("El ganador debe ser un socio activo que haya pagado antes del sorteo");
-        error.status = 400;
-        throw error;
-      }
-      if (winnerEntry && winningNumber && winnerEntry.member.raffleNumber !== winningNumber) {
-        const error = new Error("El socio seleccionado no corresponde al número ganador indicado");
-        error.status = 400;
-        throw error;
-      }
-
-      const collectedAmount = sumRaffleAmounts(eligibleEntries.map(({ amount }) => String(amount)));
+      const collectedAmount = sumRaffleAmounts(context.eligibleEntries.map(({ amount }) => String(amount)));
       const administrators = Number(collectedAmount) > 0
         ? await tx.user.findMany({
           where: { role: "ADMINISTRADOR", status: "ACTIVO", deletedAt: null },
@@ -3031,56 +3217,213 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
           orderBy: { id: "asc" }
         })
         : [];
-      if (Number(collectedAmount) > 0 && Number(month.program.vigencia.raffleCommissionPercent) > 0 && administrators.length === 0) {
+      return {
+        ...preview,
+        collectedAmount,
+        previewToken: signMonthlyRafflePreview(req.params.id, preview, req.body.tieBreakMode, req.body.manualWinnerMemberId, context, administrators, now)
+      };
+    }, { isolationLevel: "Serializable" });
+    res.set("Cache-Control", "private, no-store").json(result);
+  } catch (error) {
+    if (error.status || error instanceof RangeError) return res.status(error.status || 400).json({ error: error.message });
+    next(error);
+  }
+});
+
+app.post("/api/rifas-mensuales/:id/reabrir", requirePermission("rifas", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    const reason = String(req.body.reason || "").trim();
+    const comments = String(req.body.comments || "").trim();
+    if (reason.length < 5) return res.status(400).json({ error: "Indique el motivo de la corrección (mínimo 5 caracteres)" });
+    if (reason.length > 500 || comments.length > 2000) return res.status(400).json({ error: "El motivo o los comentarios exceden el máximo permitido" });
+    const reopened = await prisma.$transaction(async (tx) => {
+      const month = await tx.raffleMonth.findUnique({
+        where: { id: req.params.id },
+        include: {
+          program: { select: { vigenciaId: true, vigencia: { select: { status: true } } } },
+          winner: { select: { id: true, firstName: true, lastName: true } },
+          distributions: { include: { member: { select: { id: true, firstName: true, lastName: true } }, user: { select: { id: true, firstName: true, lastName: true } } } }
+        }
+      });
+      if (!month) {
+        const error = new Error("No se encontró el sorteo mensual");
+        error.status = 404;
+        throw error;
+      }
+      assertRaffleCanReopen(month.program.vigencia.status, month.finalizedAt);
+      const previousState = {
+        status: "CERRADO",
+        winningNumber: month.winningNumber,
+        comparisonMethod: month.comparisonMethod,
+        selectionRule: month.selectionRule,
+        commissionPercent: String(month.commissionPercent),
+        winnerMemberId: month.winnerMemberId,
+        winnerName: month.winner ? `${month.winner.firstName} ${month.winner.lastName}`.trim() : null,
+        winnerCount: month.winnerCount || month.distributions.filter((item) => item.type === "GANADOR").length,
+        matchCount: month.matchCount || null,
+        distributions: month.distributions.map((item) => ({
+          type: item.type, memberId: item.memberId, userId: item.userId, amount: String(item.amount)
+        }))
+      };
+      await tx.raffleProgramDistribution.deleteMany({ where: { raffleMonthId: month.id } });
+      const result = await tx.raffleMonth.update({
+        where: { id: month.id },
+        data: {
+          winningNumber: null,
+          comparisonMethod: null,
+          selectionRule: null,
+          matchCount: 0,
+          winnerCount: 0,
+          winnerMemberId: null,
+          prize: 0,
+          adminCommission: 0,
+          collectedAmount: 0,
+          finalizedAt: null,
+          correctionReason: reason,
+          correctionComments: comments || null
+        }
+      });
+      await audit(req, "RAFFLE_DRAW_REOPENED", "raffle_month", result.id, {
+        ...previousState,
+        newState: "ABIERTO",
+        originalWinningNumber: month.winningNumber,
+        originalWinnerMemberId: month.winnerMemberId,
+        correctedWinningNumber: null,
+        newWinnerMemberId: null,
+        comparisonMethod: month.comparisonMethod,
+        comparedDigits: raffleComparisonMethods[month.comparisonMethod]?.count || null,
+        matchCount: month.matchCount,
+        selectionRule: month.selectionRule,
+        reason,
+        comments
+      }, tx);
+      return result;
+    }, { isolationLevel: "Serializable" });
+    res.json(reopened);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
+app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar"), requireAdmin, async (req, res, next) => {
+  try {
+    const now = new Date();
+    const winningNumber = String(req.body.winningNumber || "").trim();
+    const comparisonMethod = String(req.body.comparisonMethod || "");
+    const result = await prisma.$transaction(async (tx) => {
+      const context = await loadMonthlyRaffleDraw(tx, req.params.id, now);
+      const previewClaims = verifyMonthlyRafflePreview(req.body.previewToken, req.params.id, winningNumber, comparisonMethod, now);
+      const preview = prepareMonthlyRafflePreview({
+        ...context,
+        winningNumber,
+        comparisonMethod,
+        allowMultipleWinners: context.month.program.vigencia.allowMultipleRaffleWinners,
+        tieBreakMode: previewClaims.tieBreakMode,
+        manualWinnerMemberId: previewClaims.manualWinnerMemberId,
+        selectedWinnerMemberId: previewClaims.selectedWinnerMemberId
+      });
+      const currentWinnerIds = preview.winners.map(({ memberId }) => memberId);
+      if (preview.matches.length !== previewClaims.matchCount ||
+          JSON.stringify(currentWinnerIds) !== JSON.stringify(previewClaims.winnerIds)) {
+        const error = new Error("La elegibilidad o los resultados cambiaron después de la previsualización; vuelva a consultar las coincidencias");
+        error.status = 409;
+        throw error;
+      }
+      if (preview.selectionRule === "TIE_REQUIRES_DECISION") {
+        const error = new Error("Seleccione manualmente un ganador empatado o elija el desempate aleatorio");
+        error.status = 400;
+        throw error;
+      }
+      const winners = preview.winners.map(({ member }) => member);
+      const collectedAmount = sumRaffleAmounts(context.eligibleEntries.map(({ amount }) => String(amount)));
+      const administrators = Number(collectedAmount) > 0
+        ? await tx.user.findMany({
+          where: { role: "ADMINISTRADOR", status: "ACTIVO", deletedAt: null },
+          select: { id: true },
+          orderBy: { id: "asc" }
+        })
+        : [];
+      if (Number(collectedAmount) > 0 && Number(context.month.program.vigencia.raffleCommissionPercent) > 0 && administrators.length === 0) {
         const error = new Error("No hay administradores activos para recibir la comisión");
+        error.status = 409;
+        throw error;
+      }
+      if (monthlyRaffleContextFingerprint(context, preview, administrators) !== previewClaims.contextFingerprint) {
+        const error = new Error("Los pagos, participantes o la configuración cambiaron después de la previsualización; vuelva a consultar el resultado");
         error.status = 409;
         throw error;
       }
       const payout = calculateRaffleDistribution({
         collectedAmount,
-        winner: winnerEntry?.member || null,
-        members: eligibleEntries.map(({ member }) => member),
+        winners,
+        members: context.eligibleEntries.map(({ member }) => member),
         administrators,
-        commissionPercent: month.program.vigencia.raffleCommissionPercent
+        commissionPercent: context.month.program.vigencia.raffleCommissionPercent
       });
       if (payout.distributions.length) {
         await tx.raffleProgramDistribution.createMany({
-          data: payout.distributions.map((distribution) => ({ ...distribution, raffleMonthId: month.id }))
+          data: payout.distributions.map((distribution) => ({ ...distribution, raffleMonthId: context.month.id }))
         });
       }
       const raffleMonth = await tx.raffleMonth.update({
-        where: { id: month.id },
+        where: { id: context.month.id },
         data: {
           collectedAmount,
-          commissionPercent: month.program.vigencia.raffleCommissionPercent,
-          winningNumber: winningNumber || winnerEntry?.member.raffleNumber || null,
-          winnerMemberId: winnerEntry?.memberId || null,
+          commissionPercent: context.month.program.vigencia.raffleCommissionPercent,
+          winningNumber,
+          comparisonMethod,
+          selectionRule: preview.selectionRule,
+          matchCount: preview.matches.length,
+          winnerCount: winners.length,
+          winnerMemberId: winners[0]?.id || null,
           prize: payout.prize,
           adminCommission: payout.adminCommission,
           finalizedAt: now
         },
         include: {
           winner: { select: { id: true, firstName: true, lastName: true, raffleNumber: true } },
-          distributions: {
-            include: {
-              member: { select: { id: true, firstName: true, lastName: true } },
-              user: { select: { id: true, firstName: true, lastName: true, email: true } }
-            }
-          }
+          distributions: { include: { member: { select: { id: true, firstName: true, lastName: true, raffleNumber: true } } } }
         }
       });
-      return raffleMonth;
+      const previousReopen = await tx.auditLog.findFirst({
+        where: { entity: "raffle_month", entityId: context.month.id, action: "RAFFLE_DRAW_REOPENED" },
+        orderBy: { createdAt: "desc" },
+        select: { metadata: true }
+      });
+      await audit(req, "RAFFLE_DRAW_CLOSED", "raffle_month", raffleMonth.id, {
+        beforeState: "ABIERTO",
+        afterState: "CERRADO",
+        originalWinningNumber: previousReopen?.metadata?.originalWinningNumber || null,
+        originalWinnerMemberId: previousReopen?.metadata?.originalWinnerMemberId || null,
+        correctedWinningNumber: winningNumber,
+        comparisonMethod,
+        comparedDigits: preview.comparedDigits,
+        matchCount: preview.matches.length,
+        winnerMemberIds: winners.map(({ id }) => id),
+        winnerMemberId: winners[0]?.id || null,
+        newWinnerMemberIds: winners.map(({ id }) => id),
+        selectionRule: preview.selectionRule,
+        tieBreakMode: previewClaims.tieBreakMode || null,
+        manualWinnerMemberId: previewClaims.manualWinnerMemberId || null,
+        reason: context.month.correctionReason,
+        comments: context.month.correctionComments,
+        collectedAmount: String(raffleMonth.collectedAmount),
+        eligibilitySnapshot: context.eligibleEntries.map(({ memberId, paidAt, amount, member }) => ({
+          memberId,
+          paidAt: paidAt.toISOString(),
+          raffleNumber: member.raffleNumber,
+          raffleNumberRegisteredAt: member.raffleNumberRegisteredAt?.toISOString() || null,
+          contributionAmount: String(amount)
+        })),
+        adminCommission: String(raffleMonth.adminCommission),
+        distributions: raffleMonth.distributions.length
+      }, tx);
+      return { ...raffleMonth, winners: raffleMonth.distributions.filter((item) => item.type === "GANADOR"), preview };
     }, { isolationLevel: "Serializable" });
-    await audit(req, "RAFFLE_DRAW_CLOSED", "raffle_month", result.id, {
-      collectedAmount: String(result.collectedAmount),
-      winnerMemberId: result.winnerMemberId,
-      winningNumber: result.winningNumber,
-      adminCommission: String(result.adminCommission),
-      distributions: result.distributions.length
-    });
     res.json(result);
   } catch (error) {
-    if (error.status) return res.status(error.status).json({ error: error.message });
+    if (error.status || error instanceof RangeError) return res.status(error.status || 400).json({ error: error.message });
     next(error);
   }
 });

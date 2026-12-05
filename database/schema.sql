@@ -109,6 +109,7 @@ CREATE TABLE "vigencia" (
     "comision_actividades_pct" DECIMAL(5,2) NOT NULL DEFAULT 3,
     "comision_prestamos_pct" DECIMAL(5,2) NOT NULL DEFAULT 3,
     "comision_rifas_pct" DECIMAL(5,2) NOT NULL DEFAULT 3,
+    "permitir_multiples_ganadores_rifa" BOOLEAN NOT NULL DEFAULT false,
     "cerrada_en" TIMESTAMPTZ(3),
     "creado_en" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "actualizado_en" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -139,6 +140,7 @@ CREATE TABLE "socio" (
     "direccion" TEXT,
     "fecha_ingreso" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "numero_rifa" TEXT,
+    "numero_rifa_registrado_en" TIMESTAMPTZ(3),
     "rol" "rol" NOT NULL DEFAULT 'SOCIO',
     "estado" "estado_socio" NOT NULL DEFAULT 'ACTIVO',
     "vigencia_id" TEXT NOT NULL,
@@ -542,7 +544,7 @@ ALTER TABLE "auditoria" ADD CONSTRAINT "auditoria_usuario_id_fkey" FOREIGN KEY (
 
 -- Business constraints retained from the PostgreSQL creation script.
 ALTER TABLE "socio" ADD CONSTRAINT "socio_numero_rifa_formato_check"
-  CHECK ("numero_rifa" IS NULL OR "numero_rifa" ~ '^(0[0-9]|[1-9][0-9])$');
+  CHECK ("numero_rifa" IS NULL OR "numero_rifa" ~ '^[0-9]{2,4}$');
 ALTER TABLE "ahorro" ADD CONSTRAINT "ahorro_valor_no_negativo_check"
   CHECK ("valor" >= 0);
 ALTER TABLE "actividad" ADD CONSTRAINT "actividad_ingresos_no_negativos_check"
@@ -643,6 +645,12 @@ CREATE TABLE "rifa_mensual" (
   "valor_por_socio" DECIMAL(14,2) NOT NULL CHECK ("valor_por_socio" > 0),
   "recaudado" DECIMAL(14,2) NOT NULL DEFAULT 0,
   "numero_ganador" TEXT,
+  "metodo_comparacion" TEXT,
+  "regla_seleccion" TEXT,
+  "cantidad_coincidencias" INTEGER NOT NULL DEFAULT 0,
+  "cantidad_ganadores" INTEGER NOT NULL DEFAULT 0,
+  "motivo_correccion" TEXT,
+  "comentarios_correccion" TEXT,
   "ganador_id" TEXT,
   "premio" DECIMAL(14,2) NOT NULL DEFAULT 0,
   "comision_administrativa" DECIMAL(14,2) NOT NULL DEFAULT 0,
