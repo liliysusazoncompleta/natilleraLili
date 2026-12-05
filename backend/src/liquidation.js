@@ -67,8 +67,21 @@ function computePayment(loans, available) {
   });
 }
 
+function allocateObligationPayments(obligations, available) {
+  let left = available;
+  const payments = [];
+  for (const obligation of obligations) {
+    if (obligation.allowPartial === false && obligation.pending > left) break;
+    const amount = Math.min(obligation.pending, left);
+    if (amount > 0) payments.push({ ...obligation, amount });
+    left -= amount;
+    if (!left) break;
+  }
+  return { payments, total: available - left };
+}
+
 export function calculateSettlement({
-  members, savings, activities, payments, loans, fees, distributions,
+  members, savings, activities, payments, loans, fees, distributions, otherDebts = [],
   rates = { activityCommissionPercent: 3, loanCommissionPercent: 3, raffleCommissionPercent: 3 }
 }) {
   if (!members.length) throw conflict("La vigencia no tiene socios activos para liquidar.");
@@ -84,23 +97,49 @@ export function calculateSettlement({
   const activityGross = members.map(() => 0);
   const activityDebt = members.map(() => 0);
   const salesDebt = members.map(() => 0);
+  const activityDebtDetails = members.map(() => []);
+  const salesDebtDetails = members.map(() => []);
+  const otherDebtDetails = members.map(() => []);
+  const otherDebtTotals = members.map(() => 0);
+  for (const fee of fees) {
+    if (!byId.has(fee.memberId) && Math.max(0, cents(fee.amount) - cents(fee.discountedAmount)) > 0) {
+      warnings.push(`La cuota de rifa ${fee.id} no tiene un socio activo asociado para liquidación.`);
+    }
+  }
+  for (const debt of otherDebts) {
+    const index = byId.get(debt.memberId);
+    const amount = cents(debt.amount);
+    if (index === undefined && amount) {
+      warnings.push(`La deuda ${debt.id} no tiene un socio activo asociado para liquidación.`);
+    } else if (index !== undefined && debt.status === "PENDIENTE" && !debt.deletedAt && amount > 0) {
+      otherDebtTotals[index] = sum([otherDebtTotals[index], amount]);
+      otherDebtDetails[index].push({ debtId: debt.id, memberId: debt.memberId, pending: amount, allowPartial: false });
+    }
+  }
   for (const activity of activities) for (const participant of activity.participants) {
     const index = byId.get(participant.memberId);
     const gain = cents(participant.gain);
-    if (index === undefined && gain) warnings.push(`La actividad "${activity.name}" tiene ganancias asignadas a un socio no activo en esta vigencia.`);
+    const paid = sum(participant.payments.map((payment) => cents(payment.amount)));
+    const pending = Math.max(0, cents(activity.participantCost) - paid);
+    if (index === undefined && (gain || pending)) warnings.push(`La actividad "${activity.name}" tiene obligaciones o ganancias asignadas a un socio no activo en esta vigencia.`);
     if (index !== undefined) {
       activityGross[index] = sum([activityGross[index], gain]);
-      const paid = sum(participant.payments.map((payment) => cents(payment.amount)));
-      activityDebt[index] = sum([activityDebt[index], Math.max(0, cents(activity.participantCost) - paid)]);
+      activityDebt[index] = sum([activityDebt[index], pending]);
+      if (pending) activityDebtDetails[index].push({ activityId: activity.id, memberId: participant.memberId, pending });
     }
   }
   for (const activity of activities) for (const sale of activity.sales) {
     const index = byId.get(sale.memberId);
-    if (index === undefined) continue;
     const due = cents(sale.unitPrice) * sale.quantity;
     if (!Number.isSafeInteger(due)) throw conflict("El valor de una venta excede el límite de cálculo seguro.");
     const paid = sum(sale.payments.map((payment) => cents(payment.amount)));
-    salesDebt[index] = sum([salesDebt[index], Math.max(0, due - paid)]);
+    const pending = Math.max(0, due - paid);
+    if (index === undefined) {
+      if (pending) warnings.push(`La venta ${sale.id} tiene un saldo pendiente sin socio activo asociado.`);
+      continue;
+    }
+    salesDebt[index] = sum([salesDebt[index], pending]);
+    if (pending) salesDebtDetails[index].push({ saleId: sale.id, memberId: sale.memberId, pending });
   }
   const raffleGains = members.map(() => 0);
   const raffleAdmin = members.map(() => 0);
@@ -137,6 +176,11 @@ export function calculateSettlement({
   const adminWeights = members.map((member) => member.role === "ADMINISTRADOR" ? 1 : 0);
   const feeTotals = members.map((member) => sum(fees.filter((fee) => fee.memberId === member.id).map((fee) => Math.max(0, cents(fee.amount) - cents(fee.discountedAmount)))));
   const memberLoans = members.map((member) => loans.filter((loan) => loan.memberId === member.id));
+  for (const loan of loans) {
+    if (!loan.memberId && sum([cents(loan.balance), cents(loan.pendingInterest)]) > 0) {
+      warnings.push(`El préstamo ${loan.id} tiene saldo pendiente sin un socio asociado para liquidación.`);
+    }
+  }
   for (const loan of memberLoans.flat()) {
     if (loan.vigenciaId && loan.vigenciaId !== members[0].vigenciaId) {
       warnings.push(`El préstamo ${loan.id} pertenece a otra vigencia. Registre su pago por separado antes de liquidar para evitar repartir sus intereses dos veces.`);
@@ -170,6 +214,25 @@ export function calculateSettlement({
       const available = sum([memberSavings[index], gains]);
       const feeDiscount = Math.min(feeTotals[index], available);
       const loanDiscount = Math.min(loanTotals[index], available - feeDiscount);
+      const activityPayments = allocateObligationPayments(activityDebtDetails[index], available - feeDiscount - loanDiscount);
+      const salesPayments = allocateObligationPayments(
+        salesDebtDetails[index], available - feeDiscount - loanDiscount - activityPayments.total
+      );
+      const otherDebtPayments = allocateObligationPayments(
+        otherDebtDetails[index],
+        available - feeDiscount - loanDiscount - activityPayments.total - salesPayments.total
+      );
+      const activityDiscount = activityPayments.total;
+      const salesDiscount = salesPayments.total;
+      const otherDebtDiscount = otherDebtPayments.total;
+      const debtsDiscounted = sum([feeDiscount, loanDiscount, activityDiscount, salesDiscount, otherDebtDiscount]);
+      const outstandingActivity = activityDebt[index] - activityDiscount;
+      const outstandingSales = salesDebt[index] - salesDiscount;
+      const outstandingRaffle = feeTotals[index] - feeDiscount;
+      const outstandingLoan = loanTotals[index] - loanDiscount;
+      const outstandingOther = otherDebtTotals[index] - otherDebtDiscount;
+      const totalGain = sum([activityShares[index], loanShares[index], raffleGains[index], raffleAdmin[index], commissions[index]]);
+      const totalPendingPayable = sum([outstandingRaffle, outstandingLoan, outstandingActivity, outstandingSales, outstandingOther]);
       return {
         memberId: member.id, member: { firstName: member.firstName, lastName: member.lastName, document: member.document },
         roleSnapshot: member.role, savings: money(memberSavings[index]), activityGain: money(activityShares[index]),
@@ -179,10 +242,16 @@ export function calculateSettlement({
         activityCommission: money(activityCommissions[index]),
         loanCommission: money(loanCommissions[index]),
         raffleFeesDiscounted: money(feeDiscount), loanDebtDiscounted: money(loanDiscount),
-        debtsDiscounted: money(sum([feeDiscount, loanDiscount])),
-        outstandingRaffle: money(feeTotals[index] - feeDiscount), outstandingLoan: money(loanTotals[index] - loanDiscount),
-        outstandingActivity: money(activityDebt[index]), outstandingSales: money(salesDebt[index]),
-        finalAmount: money(available - feeDiscount - loanDiscount),
+        activityDebtDiscounted: money(activityDiscount), salesDebtDiscounted: money(salesDiscount), otherDebtDiscounted: money(otherDebtDiscount),
+        debtsDiscounted: money(debtsDiscounted),
+        totalGain: money(totalGain), totalDiscountsApplied: money(debtsDiscounted),
+        totalPendingPayable: money(totalPendingPayable),
+        outstandingRaffle: money(outstandingRaffle), outstandingLoan: money(outstandingLoan),
+        outstandingActivity: money(outstandingActivity), outstandingSales: money(outstandingSales), outstandingOther: money(outstandingOther),
+        finalAmount: money(available - debtsDiscounted),
+        activityPayments: activityPayments.payments,
+        salesPayments: salesPayments.payments,
+        otherDebtPayments: otherDebtPayments.payments,
         loanPayments: computePayment(memberLoans[index], loanDiscount)
       };
     });
@@ -214,9 +283,9 @@ export async function loadSettlement(tx, vigenciaId) {
   const vigencia = await tx.vigencia.findFirst({ where: { id: vigenciaId, deletedAt: null } });
   if (!vigencia) throw Object.assign(new Error("Vigencia no encontrada"), { status: 404 });
   if (vigencia.status === "LIQUIDADA") throw conflict("La vigencia ya fue liquidada.");
-  const [members, savings, activities, payments, loans, fees, monthly, monthlyRaffles, legacy, openDraws, existing] = await Promise.all([
+  const [members, savings, activities, payments, loans, otherDebts, fees, monthly, monthlyRaffles, legacy, openDraws, existing] = await Promise.all([
     tx.member.findMany({ where: { vigenciaId, status: "ACTIVO", deletedAt: null }, orderBy: { id: "asc" } }),
-    tx.saving.findMany({ where: { vigenciaId, deletedAt: null }, orderBy: { id: "asc" } }),
+    tx.saving.findMany({ where: { vigenciaId, deletedAt: null, date: { lte: new Date() } }, orderBy: { id: "asc" } }),
     tx.activity.findMany({
       where: { vigenciaId, deletedAt: null },
       include: { participants: { include: { payments: true }, orderBy: { memberId: "asc" } }, sales: { include: { payments: true } } },
@@ -224,7 +293,8 @@ export async function loadSettlement(tx, vigenciaId) {
     }),
     tx.loanPayment.findMany({ where: { annulledAt: null, loan: { vigenciaId, deletedAt: null } }, orderBy: { id: "asc" } }),
     tx.loan.findMany({ where: { deletedAt: null, OR: [{ balance: { gt: 0 } }, { pendingInterest: { gt: 0 } }] }, orderBy: [{ date: "asc" }, { id: "asc" }] }),
-    tx.raffleMemberPayment.findMany({ where: { paidAt: null, raffleMonth: { program: { vigenciaId } } }, orderBy: [{ raffleMonth: { drawAt: "asc" } }, { id: "asc" }] }),
+    tx.debt.findMany({ where: { vigenciaId, status: "PENDIENTE", deletedAt: null }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
+    tx.raffleMemberPayment.findMany({ where: { paidAt: null, annulledAt: null, raffleMonth: { program: { vigenciaId } } }, orderBy: [{ raffleMonth: { drawAt: "asc" } }, { id: "asc" }] }),
     tx.raffleProgramDistribution.findMany({ where: { raffleMonth: { finalizedAt: { not: null }, program: { vigenciaId } } }, orderBy: { id: "asc" } }),
     tx.raffleMonth.findMany({
       where: { finalizedAt: { not: null }, program: { vigenciaId } },
@@ -242,7 +312,7 @@ export async function loadSettlement(tx, vigenciaId) {
     return raffle.distributions;
   });
   const result = calculateSettlement({
-    members, savings, activities, payments, loans, fees, distributions: [...monthly, ...legacyDistributions],
+    members, savings, activities, payments, loans, fees, otherDebts, distributions: [...monthly, ...legacyDistributions],
     rates: vigencia
   });
   const monthlyCommission = sum(monthlyRaffles.map((raffle) => cents(raffle.adminCommission)));
@@ -286,7 +356,7 @@ export async function saveSettlement(tx, settlement, userId) {
     for (const allocation of allocations.allocations) {
       const fee = fees.find((row) => row.id === allocation.id);
       const changed = await tx.raffleMemberPayment.updateMany({
-        where: { id: fee.id, paidAt: null, discountedAmount: fee.discountedAmount },
+        where: { id: fee.id, paidAt: null, annulledAt: null, discountedAmount: fee.discountedAmount },
         data: { discountedAmount: money(sum([cents(fee.discountedAmount), cents(allocation.amount)])), discountedAt: now }
       });
       if (changed.count !== 1) throw conflict("Una cuota de rifa cambió durante la liquidación.");
@@ -312,8 +382,33 @@ export async function saveSettlement(tx, settlement, userId) {
       activityGain: item.activityGain, loanGain: item.loanGain, raffleGain: item.raffleGain,
       adminCommission: item.adminCommission, raffleFeesDiscounted: item.raffleFeesDiscounted,
       debtsDiscounted: item.debtsDiscounted, finalAmount: item.finalAmount, roleSnapshot: item.roleSnapshot,
-      commissionNote: settlement.commissionNote
+      commissionNote: settlement.commissionNote, totalGain: item.totalGain,
+      totalDiscountsApplied: item.totalDiscountsApplied, totalPendingPayable: item.totalPendingPayable
     } });
+    for (const payment of item.activityPayments) {
+      await tx.activityParticipantPayment.create({ data: {
+        activityId: payment.activityId,
+        memberId: payment.memberId,
+        amount: money(payment.amount),
+        observations: `Descuento automático en liquidación de vigencia ${settlement.vigencia.year}`,
+        recordedById: userId
+      } });
+    }
+    for (const payment of item.salesPayments) {
+      await tx.activitySalePayment.create({ data: {
+        saleId: payment.saleId,
+        amount: money(payment.amount),
+        observations: `Descuento automático en liquidación de vigencia ${settlement.vigencia.year}`,
+        recordedById: userId
+      } });
+    }
+    for (const payment of item.otherDebtPayments) {
+      const changed = await tx.debt.updateMany({
+        where: { id: payment.debtId, memberId: item.memberId, status: "PENDIENTE", deletedAt: null, amount: money(payment.pending) },
+        data: { status: "DESCONTADA" }
+      });
+      if (changed.count !== 1) throw conflict("Una obligación pendiente cambió durante la liquidación.");
+    }
   }
   const closed = await tx.vigencia.updateMany({ where: { id: settlement.vigencia.id, status: settlement.vigencia.status }, data: { status: "LIQUIDADA", closedAt: now } });
   if (closed.count !== 1) throw conflict("La vigencia cambió durante la liquidación.");
