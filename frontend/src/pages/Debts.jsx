@@ -54,8 +54,9 @@ export default function Debts() {
     }
   }, [user?.role]);
 
-  const totalDebt = Number(summary?.capitalPendiente || 0) + Number(summary?.interesesPendientes || 0);
+  const totalDebt = Number(summary?.carteraTotal ?? (Number(summary?.capitalPendiente || 0) + Number(summary?.interesesPendientes || 0)));
   const pendingCount = summary?.prestamosConDeuda || 0;
+  const membersWithAnyDebt = pending.items.filter((item) => item.memberId && Number(item.totals?.total || 0) > 0).length;
 
   return (
     <Box>
@@ -82,15 +83,20 @@ export default function Debts() {
       <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 2, mb: 3 }}>
         {[
           ["Total prestado", summary?.capitalPrestadoTotal || 0],
-          ...(user?.role === "ADMINISTRADOR" ? [["Capital recuperado", summary?.capitalRecuperado || 0]] : []),
           ["Capital pendiente", summary?.capitalPendiente || 0],
-          ...(user?.role === "ADMINISTRADOR" ? [["Intereses generados", summary?.interesesGenerados || 0]] : []),
+          ["Cartera total", totalDebt],
+          ...(user?.role === "ADMINISTRADOR" ? [
+            ["Capital recuperado", summary?.capitalRecuperado || 0],
+            ["Total recuperado en préstamos", summary?.totalRecaudado || 0],
+            ["Intereses generados", summary?.interesesGenerados || 0]
+          ] : []),
           ["Intereses pendientes", summary?.interesesPendientes || 0],
           ...(user?.role === "ADMINISTRADOR" ? [["Total por cobrar", totalDebt]] : []),
           ["Préstamos activos", summary?.prestamosActivos || 0, true],
           ["Préstamos finalizados", summary?.prestamosFinalizados || 0, true],
+          ["Préstamos cancelados", summary?.prestamosCancelados || 0, true],
           ...(user?.role === "ADMINISTRADOR" ? [
-            ["Socios con deuda", summary?.sociosConDeuda || 0, true],
+            ["Socios con deuda", membersWithAnyDebt, true],
             ["Socios al día", summary?.sociosAlDia || 0, true]
           ] : []),
           ["Préstamos con deuda", pendingCount, true]

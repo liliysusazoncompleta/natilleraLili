@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test src/help.test.mjs src/api-config.test.mjs src/localization.test.mjs",
+    "test": "node --test src/help.test.mjs src/api-config.test.mjs src/localization.test.mjs src/dashboard-finance.test.mjs",
     "lint": "eslint src",
     "preview": "vite preview"
   },
