@@ -14,13 +14,19 @@ const moduleLabels = {
   dashboard: "Dashboard", perfil: "Mi perfil", socios: "Socios", usuarios: "Usuarios",
   ahorros: "Ahorros", prestamos: "Préstamos", pagos: "Pagos", actividades: "Actividades",
   rifas: "Rifas", deudas: "Deudas", liquidaciones: "Liquidaciones",
-  vigencias: "Vigencias", reportes: "Reportes", configuracion: "Configuración"
+  vigencias: "Vigencias", reportes: "Reportes", configuracion: "Configuración",
+  reglas: "Reglas", permisos: "Roles y permisos"
 };
+const adminOnlyFields = new Set([
+  "adminCommission", "raffleCommission", "annualCommission", "activityCommission",
+  "loanCommission", "commissionNote", "comisionAdministrativa", "gananciasAdministradores", "gananciaAdministrador",
+  "utilidadAdministrador", "gananciasDeAdministradores", "utilidadesAdministradores"
+]);
 const fieldLabels = {
   totalAhorrado: "Total ahorrado", totalPrestado: "Total prestado", carteraPendiente: "Saldo pendiente",
   deudasPendientes: "Deudas pendientes", sociosActivos: "Socios activos",
   gananciasActividades: "Ganancias de actividades", gananciasPrestamos: "Ganancias de préstamos",
-  gananciasRifas: "Ganancias de rifas", comisionAdministrativa: "Comisión administrativa",
+  gananciasRifas: "Ganancias de rifas", comisionAdministrativa: "Comisión administrativa (solo Administrador)",
   valorTotalEntregar: "Valor a entregar", numeroRifa: "Número de rifa",
   gananciasPropias: "Mis ganancias", valorProyectadoLiquidacion: "Liquidación proyectada",
   rifasPendientes: "Estado de cuotas y participación en rifas",
@@ -33,8 +39,35 @@ const fieldLabels = {
   savings: "Ahorros", activityGain: "Ganancias de actividades",
   loanGain: "Ganancias de préstamos", raffleGain: "Ganancias de rifas",
   raffleFeesDiscounted: "Cuotas de rifas descontadas",
-  finalAmount: "Valor final"
+  finalAmount: "Valor final", firstName: "Nombres", lastName: "Apellidos",
+  birthDate: "Fecha de nacimiento", joinedAt: "Fecha de ingreso", raffleNumberRegisteredAt: "Fecha de registro del número",
+  username: "Nombre de usuario", member: "Socio",
+  vigencia: "Vigencia", pendingInterest: "Intereses pendientes", generatedInterest: "Intereses generados",
+  installments: "Número de cuotas", observations: "Observaciones", loan: "Préstamo",
+  income: "Ingresos", costs: "Costos", participants: "Participantes", sales: "Ventas",
+  winner: "Ganador", distributions: "Distribuciones",
+  capitalPendiente: "Capital pendiente", interesesPendientes: "Intereses pendientes",
+  totalAbonado: "Total abonado", lastPaymentDate: "Fecha del último pago",
+  totalGain: "Ganancia total", totalDiscountsApplied: "Descuentos aplicados",
+  totalPendingPayable: "Pendiente por pagar", debtsDiscounted: "Deudas descontadas",
+  previousBalance: "Saldo anterior", newBalance: "Saldo nuevo", annulledAt: "Fecha de anulación",
+  discountedAt: "Fecha de descuento", commissionNote: "Nota de comisión",
+  closedAt: "Fecha de cierre", collectionFrequencyDays: "Frecuencia de recaudo (días)",
+  activityCommissionPercent: "Comisión de actividades (%)",
+  loanCommissionPercent: "Comisión de préstamos (%)", raffleCommissionPercent: "Comisión de rifas (%)",
+  allowMultipleRaffleWinners: "Permitir varios ganadores", publishedAt: "Fecha de publicación",
+  content: "Contenido", action: "Acción", visible: "Visible",
+  adminCommission: "Comisión administrativa (solo Administrador)",
+  raffleCommission: "Comisión de rifas de Administradores",
+  annualCommission: "Comisión anual de Administradores",
+  activityCommission: "Comisión de actividades de Administradores",
+  loanCommission: "Comisión de préstamos de Administradores",
+  gananciasAdministradores: "Ganancias de Administradores"
 };
+
+function labelForField(field) {
+  return fieldLabels[field] || field.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/^./, (letter) => letter.toLocaleUpperCase("es"));
+}
 
 export default function Permissions() {
   const [data, setData] = useState(null);
@@ -80,7 +113,17 @@ export default function Permissions() {
 
   function copyRolePermissions() {
     if (!data || copyFrom === role) return;
-    setData((current) => ({ ...current, roles: { ...current.roles, [role]: structuredClone(current.roles[copyFrom]) } }));
+    setData((current) => {
+      const copied = structuredClone(current.roles[copyFrom]);
+      if (role !== "ADMINISTRADOR") {
+        for (const fields of Object.values(copied.fields)) {
+          for (const field of adminOnlyFields) {
+            if (Object.hasOwn(fields, field)) fields[field] = false;
+          }
+        }
+      }
+      return { ...current, roles: { ...current.roles, [role]: copied } };
+    });
     setSaved(false);
   }
 
@@ -128,7 +171,7 @@ export default function Permissions() {
           <Paper key={module} sx={{ p: 2, mb: 2 }}>
             <Typography fontWeight={700}>{moduleLabels[module] || module}</Typography>
             <Box sx={{ display: "flex", flexWrap: "wrap" }}>
-              {fields.map((field) => <FormControlLabel key={field} control={<Checkbox checked={Boolean(data.roles[role].fields[module]?.[field])} onChange={(e) => setField(module, field, e.target.checked)} />} label={fieldLabels[field] || field} />)}
+              {fields.map((field) => <FormControlLabel key={field} control={<Checkbox checked={Boolean(data.roles[role].fields[module]?.[field])} disabled={role !== "ADMINISTRADOR" && adminOnlyFields.has(field)} onChange={(e) => setField(module, field, e.target.checked)} />} label={labelForField(field)} />)}
             </Box>
           </Paper>
         ))}
