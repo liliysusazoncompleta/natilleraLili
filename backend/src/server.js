@@ -25,6 +25,7 @@ import { loadSettlement, saveSettlement } from "./liquidation.js";
 import { allocateInitialSalePayment, calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
+import { adminOnlyFieldNames, defaultFieldVisibility, filterVisibleFields, roleFieldCatalog, visibleReportColumns } from "./field-permissions.js";
 import {
   calculateRaffleDistribution,
   isRaffleDateInVigencia,
@@ -109,7 +110,7 @@ function requireAdmin(req, res, next) {
 
 const permissionModules = [
   "dashboard", "perfil", "socios", "usuarios", "ahorros", "prestamos", "pagos",
-  "actividades", "rifas", "deudas", "liquidaciones", "vigencias", "reportes", "configuracion"
+  "actividades", "rifas", "deudas", "liquidaciones", "vigencias", "reportes", "configuracion", "reglas", "permisos"
 ];
 const permissionActions = ["ver", "consultar", "crear", "editar", "eliminar", "aprobar", "exportar", "imprimir"];
 
@@ -145,30 +146,45 @@ function requireResourcePermission(action) {
   };
 }
 
+const fieldRelationModules = {
+  member: "socios", winner: "socios", vigencia: "vigencias", loan: "prestamos",
+  user: "usuarios", recordedByUser: "usuarios", payments: "pagos",
+  participants: "actividades", sales: "deudas", activities: "deudas",
+  raffles: "deudas", loans: "deudas", totals: "deudas", distributions: "rifas",
+  entries: "rifas", winners: "rifas", projection: "rifas", program: "rifas",
+  currentVersion: "reglas", versions: "reglas", contacts: "reglas", uploadedBy: "usuarios"
+};
+
 async function applyFieldPermissions(role, module, items) {
   if (!Array.isArray(items) || items.length === 0) return items;
-  const permissions = await prisma.roleFieldPermission.findMany({ where: { role, module } });
-  const configured = new Map(permissions.map((permission) => [permission.field, permission.visible]));
-  const safeDefaults = {
-    dashboard: ["totalAhorrado", "totalPrestado", "carteraPendiente", "deudasPendientes", "capitalRecuperado", "interesesPendientes", "interesesGenerados", "interesesRecaudados", "prestamosActivos", "prestamosFinalizados", "prestamosCancelados", "prestamosConDeuda", "totalCarteraPrestamos", "totalRecaudadoPrestamos", "sociosConDeudaVigente", "deudasPorConcepto", "numeroRifa", "gananciasPropias", "valorProyectadoLiquidacion", "rifasPendientes"],
-    socios: ["id", "firstName", "lastName", "raffleNumber", "status"],
-    ahorros: ["id", "date", "amount", "observation"],
-    prestamos: ["id", "borrowerName", "type", "principal", "balance", "rate", "status", "date", "pendingInterest", "generatedInterest"],
-    pagos: ["id", "loanId", "loan", "recordedByUser", "date", "amount", "principal", "interest", "mora", "previousBalance", "newBalance", "observations", "annulledAt"],
-  actividades: ["id", "name", "description", "date", "participantCost", "participants"],
-    rifas: ["id", "date", "winningNumber", "winnerId", "winner", "prize", "distributions"],
-    deudas: ["id", "loanId", "memberId", "member", "borrowerName", "concept", "principal", "capitalPendiente", "interesesPendientes", "amount", "totalAbonado", "lastPaymentDate", "status", "paymentHistoryMismatch"],
-    liquidaciones: ["id", "vigencia", "savings", "activityGain", "loanGain", "raffleGain", "adminCommission", "raffleFeesDiscounted", "debtsDiscounted", "totalGain", "totalDiscountsApplied", "totalPendingPayable", "finalAmount", "commissionNote"]
-  }[module] || ["id"];
-
-  return items.map((item) => Object.fromEntries(
-    Object.entries(item)
-      .filter(([field]) => configured.has(field) ? configured.get(field) : role === "ADMINISTRADOR" || safeDefaults.includes(field))
-      .map(([field, value]) => [
-        field,
-        value
-      ])
-  ));
+  const permissions = await prisma.roleFieldPermission.findMany({ where: { role } });
+  const configuredByModule = permissions.reduce((grouped, permission) => {
+    (grouped[permission.module] ||= []).push(permission);
+    return grouped;
+  }, {});
+  const nestedFilter = (value, childModule) => {
+    const records = Array.isArray(value) ? value : [value];
+    const configured = Object.fromEntries((configuredByModule[childModule] || []).map((permission) => [permission.field, permission.visible]));
+    const filteredRecords = records.map((record) => {
+      if (!record || typeof record !== "object") return record;
+      const filtered = filterVisibleFields(role, childModule, record, configured);
+      for (const [field, child] of Object.entries(filtered)) {
+        const nestedModule = fieldRelationModules[field];
+        if (nestedModule && child && typeof child === "object") filtered[field] = nestedFilter(child, nestedModule);
+      }
+      return filtered;
+    });
+    return Array.isArray(value) ? filteredRecords : filteredRecords[0];
+  };
+  const configured = Object.fromEntries((configuredByModule[module] || []).map((permission) => [permission.field, permission.visible]));
+  return items.map((item) => {
+    const filtered = filterVisibleFields(role, module, item, configured);
+    for (const [field, value] of Object.entries(filtered)) {
+      const nestedModule = fieldRelationModules[field];
+      if (nestedModule && value && typeof value === "object") filtered[field] = nestedFilter(value, nestedModule);
+    }
+    return filtered;
+  });
 }
 
 async function applyObjectFieldPermissions(role, module, item) {
@@ -698,18 +714,19 @@ app.get("/api/reglas", async (req, res, next) => {
     });
     const items = periods.map((period) => publicRulePeriod(period, req.user.role))
       .filter((period) => req.user.role === "ADMINISTRADOR" || period.status !== "BORRADOR");
-    res.json({ items });
+    res.json({ items: await applyFieldPermissions(req.user.role, "reglas", items) });
   } catch (error) { next(error); }
 });
 
-app.get("/api/reglas/vigencias-disponibles", requireAdmin, async (_req, res, next) => {
+app.get("/api/reglas/vigencias-disponibles", requireAdmin, async (req, res, next) => {
   try {
     const periods = await prisma.vigencia.findMany({
       where: { deletedAt: null },
       select: { id: true, year: true, startDate: true, status: true, rules: { select: { id: true } } },
       orderBy: { year: "desc" }
     });
-    res.json({ items: periods.filter((period) => !period.rules).map(({ rules, ...period }) => period) });
+    const items = periods.filter((period) => !period.rules).map(({ rules, ...period }) => period);
+    res.json({ items: await applyFieldPermissions(req.user.role, "vigencias", items) });
   } catch (error) { next(error); }
 });
 
@@ -720,7 +737,7 @@ app.get("/api/reglas/administradores", requireAdmin, async (_req, res, next) => 
       select: { id: true, firstName: true, lastName: true, email: true },
       orderBy: [{ lastName: "asc" }, { firstName: "asc" }]
     });
-    res.json({ items });
+    res.json({ items: await applyFieldPermissions("ADMINISTRADOR", "usuarios", items) });
   } catch (error) { next(error); }
 });
 
@@ -780,7 +797,7 @@ app.get("/api/reglas/:vigenciaId", async (req, res, next) => {
         contacts: { include: { user: { select: { firstName: true, lastName: true, email: true, role: true, status: true, deletedAt: true } } } }
       }
     });
-    res.json(publicRulePeriod(full, req.user.role));
+    res.json(await applyObjectFieldPermissions(req.user.role, "reglas", publicRulePeriod(full, req.user.role)));
   } catch (error) { next(error); }
 });
 
@@ -1192,7 +1209,7 @@ app.get("/api/vigencias", requirePermission("vigencias", "consultar"), requireAd
       prisma.vigencia.findMany({ where, skip: p.skip, take: p.take, orderBy: { year: "desc" } }),
       prisma.vigencia.count({ where })
     ]);
-    res.json({ items, total, page: p.page, pageSize: p.pageSize });
+    res.json({ items: await applyFieldPermissions(req.user.role, "vigencias", items), total, page: p.page, pageSize: p.pageSize });
   } catch (error) { next(error); }
 });
 
@@ -1300,7 +1317,7 @@ app.get("/api/perfil", requirePermission("perfil", "consultar"), async (req, res
     const member = await prisma.member.findFirst({ where: { id: req.memberId, deletedAt: null }, include: { vigencia: true } });
     if (!member) return res.status(404).json({ error: "Perfil no encontrado" });
     const [item] = await applyFieldPermissions(req.user.role, "socios", [member]);
-    res.json({ items: [item], total: 1 });
+    res.json({ items: await applyFieldPermissions(req.user.role, "socios", [item]), total: 1 });
   } catch (error) { next(error); }
 });
 
@@ -1411,7 +1428,8 @@ app.get("/api/ahorros", requirePermission("ahorros", "consultar"), async (req, r
       prisma.saving.count({ where }),
       prisma.saving.aggregate({ where: { ...where, date: { lte: new Date() } }, _sum: { amount: true } })
     ]);
-    res.json({ items: await applyFieldPermissions(req.user.role, "ahorros", items), total, sum: totals._sum.amount || 0, page: p.page, pageSize: p.pageSize });
+    const [sumField] = await applyFieldPermissions(req.user.role, "ahorros", [{ amount: totals._sum.amount || 0 }]);
+    res.json({ items: await applyFieldPermissions(req.user.role, "ahorros", items), ...(Object.hasOwn(sumField, "amount") ? { sum: sumField.amount } : {}), total, page: p.page, pageSize: p.pageSize });
   } catch (error) { next(error); }
 });
 
@@ -1593,7 +1611,7 @@ app.get("/api/prestamos/resumen", requirePermission("prestamos", "consultar"), a
       sociosAlDia: Math.max(0, memberCount - membersWithDebt)
     };
     summary.gananciasDistribuibles = summary.interesesRecaudados;
-    res.json(summary);
+    res.json(await applyObjectFieldPermissions(req.user.role, "prestamos", summary));
   } catch (error) { next(error); }
 });
 
@@ -1870,7 +1888,7 @@ app.get("/api/actividades/:id/productos", requirePermission("actividades", "cons
     const activity = await prisma.activity.findFirst({ where: { id: req.params.id, deletedAt: null }, select: { id: true } });
     if (!activity) return res.status(404).json({ error: "Actividad no encontrada" });
     const items = await prisma.activityProduct.findMany({ where: { activityId: activity.id }, orderBy: [{ name: "asc" }, { id: "asc" }] });
-    res.json({ items });
+    res.json({ items: await applyFieldPermissions(req.user.role, "actividades", items) });
   } catch (error) { next(error); }
 });
 
@@ -1931,7 +1949,7 @@ app.get("/api/actividades/:id/ventas", requirePermission("actividades", "consult
         payments: { orderBy: { paidAt: "asc" }, include: { recordedBy: { select: { firstName: true, lastName: true } } } }
       }, orderBy: { createdAt: "asc" }
     });
-    res.json({ items: sales.map(saleWithBalance) });
+    res.json({ items: await applyFieldPermissions(req.user.role, "actividades", sales.map(saleWithBalance)) });
   } catch (error) { next(error); }
 });
 
@@ -2801,7 +2819,7 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
         entries
       };
     });
-    res.json({ items, total: items.length });
+    res.json({ items: await applyFieldPermissions(req.user.role, "rifas", items), total: items.length });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);
@@ -3638,14 +3656,18 @@ app.get("/api/deudas/pendientes", requirePermission("deudas", "consultar"), asyn
       });
     }
 
-    const items = [...byMember.values()].sort((a, b) => a.memberName.localeCompare(b.memberName, "es"));
-    const totals = items.reduce((sum, item) => ({
+    const rawItems = [...byMember.values()].sort((a, b) => a.memberName.localeCompare(b.memberName, "es"));
+    const rawTotals = rawItems.reduce((sum, item) => ({
       activities: roundMoney(sum.activities + item.totals.activities),
       sales: roundMoney(sum.sales + item.totals.sales),
       raffles: roundMoney(sum.raffles + item.totals.raffles),
       loans: roundMoney(sum.loans + item.totals.loans),
       total: roundMoney(sum.total + item.totals.total)
     }), { activities: 0, sales: 0, raffles: 0, loans: 0, total: 0 });
+    const [items, totals] = await Promise.all([
+      applyFieldPermissions(req.user.role, "deudas", rawItems),
+      applyObjectFieldPermissions(req.user.role, "deudas", rawTotals)
+    ]);
     res.json({ items, totals });
   } catch (error) { next(error); }
 });
@@ -3666,7 +3688,7 @@ app.get("/api/usuarios", requirePermission("usuarios", "consultar"), requireAdmi
       prisma.user.findMany({ where, skip: p.skip, take: p.take, orderBy: { createdAt: "desc" }, select: { id: true, email: true, username: true, firstName: true, lastName: true, document: true, role: true, status: true, createdAt: true, lastLoginAt: true, lockedUntil: true, member: { select: { id: true, firstName: true, lastName: true } } } }),
       prisma.user.count({ where })
     ]);
-    res.json({ items, total, page: p.page, pageSize: p.pageSize });
+    res.json({ items: await applyFieldPermissions(req.user.role, "usuarios", items), total, page: p.page, pageSize: p.pageSize });
   } catch (error) { next(error); }
 });
 
@@ -3787,17 +3809,7 @@ app.get("/api/usuarios/:id/accesos", requirePermission("usuarios", "consultar"),
   } catch (error) { next(error); }
 });
 
-const roleFields = {
-  dashboard: ["totalAhorrado", "totalPrestado", "carteraPendiente", "deudasPendientes", "capitalRecuperado", "interesesPendientes", "interesesGenerados", "interesesRecaudados", "prestamosActivos", "prestamosFinalizados", "prestamosCancelados", "prestamosConDeuda", "totalCarteraPrestamos", "totalRecaudadoPrestamos", "sociosConDeudaVigente", "deudasPorConcepto", "sociosActivos", "gananciasActividades", "gananciasPrestamos", "gananciasRifas", "comisionAdministrativa", "valorTotalEntregar", "numeroRifa", "gananciasPropias", "valorProyectadoLiquidacion", "rifasPendientes"],
-  socios: ["document", "phone", "address", "email", "raffleNumber", "status", "role"],
-  ahorros: ["date", "amount", "observation"],
-  prestamos: ["borrowerName", "type", "principal", "balance", "rate", "status", "date"],
-  pagos: ["date", "amount", "principal", "interest", "mora"],
-  actividades: ["name", "description", "date", "participantCost", "participants"],
-  rifas: ["date", "winningNumber", "prize"],
-  deudas: ["concept", "amount", "status", "dueDate"],
-  liquidaciones: ["savings", "activityGain", "loanGain", "raffleGain", "raffleFeesDiscounted", "finalAmount"]
-};
+const roleFields = roleFieldCatalog;
 
 app.get("/api/permisos", requireAdmin, async (_req, res, next) => {
   try {
@@ -3817,8 +3829,11 @@ app.get("/api/permisos", requireAdmin, async (_req, res, next) => {
         fields: Object.fromEntries(Object.entries(roleFields).map(([module, moduleFields]) => [module, Object.fromEntries(
           moduleFields.map((field) => {
             const configured = fields.find((permission) => permission.role === role && permission.module === module && permission.field === field);
-            const defaultVisible = role === "ADMINISTRADOR" || !["document", "phone", "address", "email"].includes(field);
-            return [field, configured ? configured.visible : defaultVisible];
+            const defaultVisible = defaultFieldVisibility(role, module, field);
+            const visible = role !== "ADMINISTRADOR" && adminOnlyFieldNames.has(field)
+              ? false
+              : configured ? configured.visible : defaultVisible;
+            return [field, visible];
           })
         )]))
       };
@@ -3852,7 +3867,12 @@ app.put("/api/permisos/:role", requireAdmin, async (req, res, next) => {
         for (const [field, visible] of Object.entries(fields)) {
           if (!roleFields[module].includes(field) || typeof visible !== "boolean") continue;
           const previous = await tx.roleFieldPermission.findUnique({ where: { role_module_field: { role, module, field } } });
-          const before = previous ? previous.visible : role === "ADMINISTRADOR" || !["document", "phone", "address", "email"].includes(field);
+          const before = previous ? previous.visible : defaultFieldVisibility(role, module, field);
+          if (role !== "ADMINISTRADOR" && adminOnlyFieldNames.has(field) && visible) {
+            const error = new Error(`El campo ${field} está restringido a usuarios Administradores`);
+            error.status = 400;
+            throw error;
+          }
           await tx.roleFieldPermission.upsert({
             where: { role_module_field: { role, module, field } },
             create: { role, module, field, visible, updatedBy: req.user.sub },
@@ -3882,17 +3902,27 @@ app.get("/api/auditoria/permisos", requireAdmin, async (req, res, next) => {
 app.get("/api/reportes/dashboard", requirePermission("reportes", "consultar"), async (req, res, next) => {
   try {
     const baseMemberId = req.user.role === "SOCIO" ? req.memberId : null;
+    if (req.user.role === "SOCIO" && !baseMemberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
+    if (req.user.role === "SOCIO" && baseMemberId) {
+      const member = await prisma.member.findUnique({ where: { id: baseMemberId }, select: { role: true } });
+      if (member?.role === "ADMINISTRADOR") return res.status(403).json({ error: "No tiene permiso para consultar información financiera de Administradores" });
+    }
     const reportDate = new Date();
     const where = {
       ...(req.query.vigenciaId ? { vigenciaId: req.query.vigenciaId } : {}),
       ...(baseMemberId ? { memberId: baseMemberId } : {})
     };
+    const reportWhere = {
+      ...where,
+      ...(req.user.role === "SOCIO" ? { roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {})
+    };
     const [savingRows, loans, liquidations] = await Promise.all([
       prisma.saving.aggregate({ where: { deletedAt: null, date: { lte: reportDate }, ...where }, _sum: { amount: true } }),
       prisma.loan.aggregate({ where, _sum: { principal: true, balance: true } }),
-      prisma.liquidation.aggregate({ where: { ...(req.query.vigenciaId ? { vigenciaId: req.query.vigenciaId } : {}), ...(baseMemberId ? { memberId: baseMemberId } : {}) }, _sum: { finalAmount: true } })
+      prisma.liquidation.aggregate({ where: reportWhere, _sum: { finalAmount: true } })
     ]);
-    res.json({ balanceGeneral: savingRows._sum.amount || 0, carteraPrestada: loans._sum.principal || 0, carteraPendiente: loans._sum.balance || 0, totalLiquidado: liquidations._sum.finalAmount || 0 });
+    const report = { balanceGeneral: savingRows._sum.amount || 0, carteraPrestada: loans._sum.principal || 0, carteraPendiente: loans._sum.balance || 0, totalLiquidado: liquidations._sum.finalAmount || 0 };
+    res.json(await applyObjectFieldPermissions(req.user.role, "reportes", report));
   } catch (error) { next(error); }
 });
 
@@ -3924,9 +3954,14 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
     if (req.user.role === "SOCIO" && ["balance", "state", "gains", "portfolio"].includes(reportId)) {
       return res.status(403).json({ error: "No tiene permiso para descargar este reporte" });
     }
+    if (req.user.role === "SOCIO" && !req.memberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
 
     const vigenciaId = req.query.vigenciaId || undefined;
     const baseMemberId = req.user.role === "SOCIO" ? req.memberId : req.query.memberId || undefined;
+    if (req.user.role === "SOCIO" && baseMemberId) {
+      const member = await prisma.member.findUnique({ where: { id: baseMemberId }, select: { role: true } });
+      if (member?.role === "ADMINISTRADOR") return res.status(403).json({ error: "No tiene permiso para consultar información financiera de Administradores" });
+    }
     const vigenciaWhere = vigenciaId ? { vigenciaId } : {};
     const generatedAt = new Date();
     const generatedAtText = formatGenerationTimestamp(generatedAt);
@@ -3941,10 +3976,12 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
     let title = "Reporte financiero";
     let columns = [];
     let rows = [];
+    let columnFields = [];
 
     if (reportId === "portfolio") {
       title = "Cartera de préstamos";
       columns = ["Socio / prestatario", "Préstamo", "Capital prestado", "Capital pendiente", "Intereses pendientes", "Estado"];
+      columnFields = ["borrowerName", "borrowerName", "principal", "balance", "pendingInterest", "status"];
       const loans = await prisma.loan.findMany({
         where: { deletedAt: null, ...vigenciaWhere },
         include: { member: true },
@@ -3962,6 +3999,7 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       if (!baseMemberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
       title = "Mis reportes personales";
       columns = ["Concepto", "Valor"];
+      columnFields = ["concept", "amount"];
       const [savings, loans, sales] = await Promise.all([
         prisma.saving.aggregate({ where: { memberId: baseMemberId, deletedAt: null, date: { lte: generatedAt }, ...vigenciaWhere }, _sum: { amount: true } }),
         prisma.loan.aggregate({ where: { memberId: baseMemberId, deletedAt: null, ...vigenciaWhere }, _sum: { principal: true, balance: true, pendingInterest: true } }),
@@ -3974,30 +4012,33 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       const salesDebt = sales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0);
       const raffleDebt = raffleFees.reduce((sum, fee) => fee.annulledAt ? sum : sum + Math.max(0, Number(fee.amount) - Number(fee.discountedAmount)), 0);
       rows = [
-        ["Ahorro acumulado", Number(savings._sum.amount || 0)],
-        ["Capital prestado", Number(loans._sum.principal || 0)],
-        ["Capital pendiente", Number(loans._sum.balance || 0)],
-        ["Intereses pendientes", Number(loans._sum.pendingInterest || 0)],
-        ["Ventas pendientes", roundMoney(salesDebt)],
-        ["Cuotas de rifa pendientes", roundMoney(raffleDebt)],
-        ["Total de deudas", roundMoney(Number(loans._sum.balance || 0) + Number(loans._sum.pendingInterest || 0) + salesDebt + raffleDebt)]
+        ["Ahorro acumulado", Number(savings._sum.amount || 0), "savings"],
+        ["Capital prestado", Number(loans._sum.principal || 0), "principal"],
+        ["Capital pendiente", Number(loans._sum.balance || 0), "balance"],
+        ["Intereses pendientes", Number(loans._sum.pendingInterest || 0), "pendingInterest"],
+        ["Ventas pendientes", roundMoney(salesDebt), "balance"],
+        ["Cuotas de rifa pendientes", roundMoney(raffleDebt), "balance"],
+        ["Total de deudas", roundMoney(Number(loans._sum.balance || 0) + Number(loans._sum.pendingInterest || 0) + salesDebt + raffleDebt), "balance"]
       ];
     } else if (reportId === "liquidation") {
       title = "Liquidación anual";
       columns = ["Socio", "Ahorros", "Ganancia actividades", "Ganancia préstamos", "Ganancia rifas", "Comisión administrativa", "Ganancia total", "Descuentos aplicados", "Pendiente por pagar", "Valor neto final"];
+      columnFields = ["member", "savings", "activityGain", "loanGain", "raffleGain", "adminCommission", "totalGain", "totalDiscountsApplied", "totalPendingPayable", "finalAmount"];
       const liquidations = await prisma.liquidation.findMany({
-        where: { ...(vigenciaId ? { vigenciaId } : {}), ...(baseMemberId ? { memberId: baseMemberId } : {}) },
-        include: { member: true },
+        where: { ...(vigenciaId ? { vigenciaId } : {}), ...(baseMemberId ? { memberId: baseMemberId } : {}), ...(req.user.role === "SOCIO" ? { roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {}) },
+        include: { member: { select: { firstName: true, lastName: true, role: true } } },
         orderBy: { createdAt: "desc" }
       });
-      rows = liquidations.map((liquidation) => [
+      rows = liquidations.filter((liquidation) => req.user.role === "ADMINISTRADOR" || liquidation.member?.role !== "ADMINISTRADOR").map((liquidation) => [
         liquidation.member ? `${liquidation.member.firstName} ${liquidation.member.lastName}` : "—",
         Number(liquidation.savings),
         Number(liquidation.activityGain),
         Number(liquidation.loanGain),
         Number(liquidation.raffleGain),
         Number(liquidation.adminCommission),
-        Number(liquidation.totalGain ?? Number(liquidation.activityGain) + Number(liquidation.loanGain) + Number(liquidation.raffleGain) + Number(liquidation.adminCommission)),
+        Number(req.user.role === "ADMINISTRADOR"
+          ? liquidation.totalGain ?? Number(liquidation.activityGain) + Number(liquidation.loanGain) + Number(liquidation.raffleGain) + Number(liquidation.adminCommission)
+          : Number(liquidation.activityGain) + Number(liquidation.loanGain) + Number(liquidation.raffleGain)),
         Number(liquidation.totalDiscountsApplied ?? liquidation.debtsDiscounted),
         liquidation.totalPendingPayable == null ? "No disponible" : Number(liquidation.totalPendingPayable),
         Number(liquidation.finalAmount)
@@ -4005,21 +4046,79 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
     } else {
       title = reportId === "balance" ? "Balance general" : reportId === "state" ? "Estado financiero" : "Ganancias por vigencia";
       columns = ["Concepto", "Valor"];
+      columnFields = ["concept", "amount"];
       const where = vigenciaId ? { vigenciaId } : {};
       const memberWhere = baseMemberId ? { memberId: baseMemberId } : {};
       const [savings, loans, liquidations] = await Promise.all([
         prisma.saving.aggregate({ where: { deletedAt: null, ...where, ...memberWhere, date: { lte: generatedAt } }, _sum: { amount: true } }),
         prisma.loan.aggregate({ where: { deletedAt: null, ...where, ...memberWhere }, _sum: { principal: true, balance: true, pendingInterest: true, generatedInterest: true } }),
-        prisma.liquidation.aggregate({ where: { ...where, ...memberWhere }, _sum: { finalAmount: true } })
+        prisma.liquidation.aggregate({ where: { ...where, ...memberWhere, ...(req.user.role === "SOCIO" ? { roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {}) }, _sum: { finalAmount: true } })
       ]);
       rows = [
-        ["Ahorros", Number(savings._sum.amount || 0)],
-        ["Capital prestado", Number(loans._sum.principal || 0)],
-        ["Capital pendiente", Number(loans._sum.balance || 0)],
-        ["Intereses pendientes", Number(loans._sum.pendingInterest || 0)],
-        ["Intereses generados", Number(loans._sum.generatedInterest || 0)],
-        ["Liquidado", Number(liquidations._sum.finalAmount || 0)]
+        ["Ahorros", Number(savings._sum.amount || 0), "savings"],
+        ["Capital prestado", Number(loans._sum.principal || 0), "principal"],
+        ["Capital pendiente", Number(loans._sum.balance || 0), "balance"],
+        ["Intereses pendientes", Number(loans._sum.pendingInterest || 0), "pendingInterest"],
+        ["Intereses generados", Number(loans._sum.generatedInterest || 0), "generatedInterest"],
+        ["Liquidado", Number(liquidations._sum.finalAmount || 0), "finalAmount"]
       ];
+    }
+
+    const reportFieldPermissions = await prisma.roleFieldPermission.findMany({ where: { role: req.user.role } });
+    const reportConfiguredByModule = reportFieldPermissions.reduce((grouped, permission) => {
+      (grouped[permission.module] ||= {})[permission.field] = permission.visible;
+      return grouped;
+    }, {});
+    const sourceFieldByReport = {
+      portfolio: {
+        borrowerName: ["prestamos", "borrowerName"], principal: ["prestamos", "principal"],
+        balance: ["prestamos", "balance"], pendingInterest: ["prestamos", "pendingInterest"], status: ["prestamos", "status"]
+      },
+      personal: {
+        savings: ["ahorros", "amount"], principal: ["prestamos", "principal"], balance: ["prestamos", "balance"],
+        pendingInterest: ["prestamos", "pendingInterest"]
+      },
+      liquidation: {
+        member: ["socios", "firstName"], savings: ["liquidaciones", "savings"], activityGain: ["liquidaciones", "activityGain"],
+        loanGain: ["liquidaciones", "loanGain"], raffleGain: ["liquidaciones", "raffleGain"],
+        adminCommission: ["liquidaciones", "adminCommission"], totalGain: ["liquidaciones", "totalGain"],
+        totalDiscountsApplied: ["liquidaciones", "totalDiscountsApplied"],
+        totalPendingPayable: ["liquidaciones", "totalPendingPayable"], finalAmount: ["liquidaciones", "finalAmount"]
+      },
+      balance: {
+        savings: ["ahorros", "amount"], principal: ["prestamos", "principal"], balance: ["prestamos", "balance"],
+        pendingInterest: ["prestamos", "pendingInterest"], generatedInterest: ["prestamos", "generatedInterest"],
+        finalAmount: ["liquidaciones", "finalAmount"]
+      },
+      state: {
+        savings: ["ahorros", "amount"], principal: ["prestamos", "principal"], balance: ["prestamos", "balance"],
+        pendingInterest: ["prestamos", "pendingInterest"], generatedInterest: ["prestamos", "generatedInterest"],
+        finalAmount: ["liquidaciones", "finalAmount"]
+      },
+      gains: {
+        savings: ["ahorros", "amount"], principal: ["prestamos", "principal"], balance: ["prestamos", "balance"],
+        pendingInterest: ["prestamos", "pendingInterest"], generatedInterest: ["prestamos", "generatedInterest"],
+        finalAmount: ["liquidaciones", "finalAmount"]
+      }
+    };
+    const isReportFieldVisible = (field) => {
+      const reportConfigured = reportConfiguredByModule.reportes?.[field];
+      if (reportConfigured === false || (req.user.role !== "ADMINISTRADOR" && adminOnlyFieldNames.has(field))) return false;
+      const source = sourceFieldByReport[reportId]?.[field];
+      if (!source) return true;
+      const configured = reportConfiguredByModule[source[0]]?.[source[1]];
+      return configured ?? defaultFieldVisibility(req.user.role, source[0], source[1]);
+    };
+    const visibleColumns = visibleReportColumns(req.user.role, columns, columnFields)
+      .filter(({ index }) => ["concept", "amount"].includes(columnFields[index]) || isReportFieldVisible(columnFields[index]));
+    const visibleIndexes = new Set(visibleColumns.map(({ index }) => index));
+    columns = visibleColumns.map(({ column }) => column);
+    if (["personal", "balance", "state", "gains"].includes(reportId)) {
+      rows = rows
+        .filter((row) => isReportFieldVisible(row[2]))
+        .map(([label, amount]) => [label, amount]);
+    } else {
+      rows = rows.map((row) => row.filter((_, index) => visibleIndexes.has(index)));
     }
 
     if (format === "excel" || format === "xlsx") {
@@ -4107,8 +4206,9 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
       const [savings, liquidation, member] = await Promise.all([
         prisma.saving.aggregate({ where: savingWhere, _sum: { amount: true } }),
         prisma.liquidation.findFirst({ where: { memberId: req.memberId, ...(vigenciaId ? { vigenciaId } : {}) }, orderBy: { createdAt: "desc" } }),
-        prisma.member.findUnique({ where: { id: req.memberId }, select: { raffleNumber: true, vigenciaId: true } })
+        prisma.member.findUnique({ where: { id: req.memberId }, select: { raffleNumber: true, vigenciaId: true, role: true } })
       ]);
+      if (member?.role === "ADMINISTRADOR") return res.status(403).json({ error: "No tiene permiso para consultar información financiera de Administradores" });
       const raffleVigenciaId = vigenciaId || member?.vigenciaId;
       const raffleEntries = raffleVigenciaId
         ? await prisma.raffleMemberPayment.findMany({
@@ -4135,8 +4235,10 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
         totalAhorrado: savings._sum.amount || 0,
           ...Object.fromEntries(["totalPrestado", "carteraPendiente", "capitalRecuperado", "interesesGenerados", "interesesRecaudados", "interesesPendientes", "prestamosActivos", "prestamosFinalizados", "prestamosCancelados", "prestamosConDeuda", "totalCarteraPrestamos", "totalRecaudadoPrestamos", "sociosConDeudaVigente", "deudasPendientes", "deudasPorConcepto"].map((field) => [field, null])),
           numeroRifa: member?.raffleNumber || null,
-        gananciasPropias: liquidation ? roundMoney(Number(liquidation.activityGain) + Number(liquidation.loanGain) + Number(liquidation.raffleGain)) : null,
-        valorProyectadoLiquidacion: liquidation?.finalAmount ?? null,
+        ...(member?.role === "ADMINISTRADOR" ? {} : {
+          ...(liquidation ? { gananciasPropias: roundMoney(Number(liquidation.activityGain) + Number(liquidation.loanGain) + Number(liquidation.raffleGain)) } : {}),
+          ...(liquidation ? { valorProyectadoLiquidacion: liquidation.finalAmount } : {})
+        }),
         rifasPendientes: raffleEntries.map((entry) => ({
           id: entry.id,
           month: entry.raffleMonth.month,
@@ -4201,15 +4303,22 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
 app.get("/api/liquidaciones", requirePermission("liquidaciones", "consultar"), async (req, res, next) => {
   try {
     if (req.user.role === "SOCIO" && !req.memberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
+    if (req.user.role === "SOCIO") {
+      const member = await prisma.member.findUnique({ where: { id: req.memberId }, select: { role: true } });
+      if (member?.role === "ADMINISTRADOR") return res.status(403).json({ error: "No tiene permiso para consultar información financiera de Administradores" });
+    }
     const p = paginate(req.query);
-    const where = req.user.role === "SOCIO" ? { memberId: req.memberId } : {};
+    const where = req.user.role === "SOCIO"
+      ? { memberId: req.memberId, roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } }
+      : {};
     if (req.query.vigenciaId) where.vigenciaId = req.query.vigenciaId;
     if (req.query.search) where.member = {
-      OR: [
+      ...(where.member || {}),
+      AND: [{ OR: [
         { firstName: { contains: req.query.search, mode: "insensitive" } },
         { lastName: { contains: req.query.search, mode: "insensitive" } },
         { document: { contains: req.query.search, mode: "insensitive" } }
-      ]
+      ] }]
     };
     const [items, total, aggregate] = await Promise.all([
       prisma.liquidation.findMany({ where, skip: p.skip, take: p.take, include: { member: { select: { id: true, firstName: true, lastName: true } }, vigencia: { select: { id: true, year: true, status: true } } }, orderBy: { createdAt: "desc" } }),
@@ -4232,7 +4341,9 @@ app.get("/api/liquidaciones", requirePermission("liquidaciones", "consultar"), a
       adminCommission: aggregate._sum.adminCommission || 0,
       raffleFeesDiscounted: aggregate._sum.raffleFeesDiscounted || 0,
       debtsDiscounted: aggregate._sum.debtsDiscounted || 0,
-      totalGain: aggregate._sum.totalGain || 0,
+      totalGain: req.user.role === "ADMINISTRADOR"
+        ? aggregate._sum.totalGain || 0
+        : Number(aggregate._sum.activityGain || 0) + Number(aggregate._sum.loanGain || 0) + Number(aggregate._sum.raffleGain || 0),
       totalDiscountsApplied: aggregate._sum.totalDiscountsApplied || 0,
       totalPendingPayable: aggregate._count.totalPendingPayable === total
         ? aggregate._sum.totalPendingPayable || 0
@@ -4241,7 +4352,9 @@ app.get("/api/liquidaciones", requirePermission("liquidaciones", "consultar"), a
     });
     const enrichedItems = items.map((item) => ({
       ...item,
-      totalGain: item.totalGain ?? Number(item.activityGain) + Number(item.loanGain) + Number(item.raffleGain) + Number(item.adminCommission),
+      totalGain: req.user.role === "ADMINISTRADOR"
+        ? item.totalGain ?? Number(item.activityGain) + Number(item.loanGain) + Number(item.raffleGain) + Number(item.adminCommission)
+        : Number(item.activityGain) + Number(item.loanGain) + Number(item.raffleGain),
       totalDiscountsApplied: item.totalDiscountsApplied ?? Number(item.debtsDiscounted)
     }));
     res.json({ items: await applyFieldPermissions(req.user.role, "liquidaciones", enrichedItems), totals, total, page: p.page, pageSize: p.pageSize });
@@ -4298,9 +4411,13 @@ app.post("/api/liquidaciones/:vigenciaId", requirePermission("liquidaciones", "a
 app.get("/api/liquidaciones/:vigenciaId", requirePermission("liquidaciones", "consultar"), async (req, res, next) => {
   try {
     if (req.user.role === "SOCIO" && !req.memberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
+    if (req.user.role === "SOCIO") {
+      const member = await prisma.member.findUnique({ where: { id: req.memberId }, select: { role: true } });
+      if (member?.role === "ADMINISTRADOR") return res.status(403).json({ error: "No tiene permiso para consultar información financiera de Administradores" });
+    }
     const where = {
       vigenciaId: req.params.vigenciaId,
-      ...(req.user.role === "SOCIO" ? { memberId: req.memberId } : {})
+      ...(req.user.role === "SOCIO" ? { memberId: req.memberId, roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {})
     };
     const items = await prisma.liquidation.findMany({ where, include: { member: { select: { id: true, firstName: true, lastName: true } }, vigencia: { select: { id: true, year: true, status: true } } }, orderBy: { member: { lastName: "asc" } } });
     res.json({ items: await applyFieldPermissions(req.user.role, "liquidaciones", items) });
