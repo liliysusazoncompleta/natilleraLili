@@ -21,7 +21,13 @@ import { canAccessWithoutMember, savePasswordChange, validatePassword, verifyPas
 import { addMonthsClamped, allocatePayment, allocatePaymentByConcept, calculateMonthlyInterest, inferPaymentConcept, recalculateLoanLedger, roundMoney, validateLoanTerms } from "./loan-finance.js";
 import { createLoan, updateLoan } from "./loan-creation.js";
 import { summarizeLoanPayments } from "./debt-summary.js";
-import { loadSettlement, saveSettlement } from "./liquidation.js";
+import {
+  assertSettlementMatches,
+  loadSettlement,
+  reopenSettlement,
+  saveProvisionalSettlement,
+  saveSettlement
+} from "./liquidation.js";
 import { allocateInitialSalePayment, calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
@@ -431,9 +437,12 @@ function utcDay(value) {
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 }
 
-async function accrueLoanInterest(now = new Date(), client = prisma) {
+async function accrueLoanInterest(now = new Date(), client = prisma, vigenciaId) {
   const loans = await client.loan.findMany({
-    where: { status: "ACTIVO", balance: { gt: 0 }, deletedAt: null },
+    where: {
+      status: "ACTIVO", balance: { gt: 0 }, deletedAt: null, vigencia: { status: "ABIERTA" },
+      ...(vigenciaId ? { vigenciaId } : {})
+    },
     select: { id: true, balance: true, rate: true, pendingInterest: true, generatedInterest: true, interestAnchorAt: true, lastInterestAt: true }
   });
   for (const loan of loans) {
@@ -1250,6 +1259,9 @@ app.patch("/api/vigencias/:id", requirePermission("vigencias", "editar"), requir
   try {
     const existing = await prisma.vigencia.findFirst({ where: { id: req.params.id, deletedAt: null } });
     if (!existing) return res.status(404).json({ error: "No se encontró la vigencia" });
+    if (req.body.status !== undefined && req.body.status !== existing.status) {
+      return res.status(400).json({ error: "El estado de la vigencia solo puede cambiarse desde el flujo de Liquidaciones." });
+    }
 
     let configuration;
     try {
@@ -1271,10 +1283,6 @@ app.patch("/api/vigencias/:id", requirePermission("vigencias", "editar"), requir
       data: {
         ...configuration,
         ...(req.body.year !== undefined ? { year: Number(req.body.year) } : {}),
-        ...(req.body.status ? {
-          status: req.body.status,
-          closedAt: req.body.status === "CERRADA" ? new Date() : req.body.status === "ABIERTA" ? null : undefined
-        } : {})
       }
     });
     await audit(req, "UPDATE", "vigencia", item.id, {
@@ -1500,8 +1508,9 @@ app.patch("/api/ahorros/:id", requirePermission("ahorros", "editar"), requireAdm
     }
     if (!Object.keys(data).length) return res.status(400).json({ error: "Indique la fecha o la observación que desea modificar" });
 
-    const existing = await prisma.saving.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    const existing = await prisma.saving.findFirst({ where: { id: req.params.id, deletedAt: null }, include: { vigencia: true } });
     if (!existing) return res.status(404).json({ error: "No se encontró el ahorro" });
+    if (existing.vigencia.status !== "ABIERTA") return res.status(409).json({ error: "Solo se pueden modificar ahorros de una vigencia abierta" });
     const item = await prisma.saving.update({ where: { id: existing.id }, data });
     await audit(req, "UPDATE", "saving", item.id, {
       date: item.date,
@@ -1742,7 +1751,7 @@ app.get("/api/pagos", requirePermission("pagos", "consultar"), async (req, res, 
 });
 
 async function paymentBelongsToClosedSettlement(tx, payment) {
-  if (payment.loan.vigencia.status !== "LIQUIDADA") return false;
+  if (!["LIQUIDADA", "CERRADA"].includes(payment.loan.vigencia.status)) return false;
   const last = await tx.liquidation.findFirst({
     where: { vigenciaId: payment.loan.vigenciaId },
     orderBy: { createdAt: "desc" },
@@ -3914,7 +3923,11 @@ app.get("/api/reportes/dashboard", requirePermission("reportes", "consultar"), a
     };
     const reportWhere = {
       ...where,
-      ...(req.user.role === "SOCIO" ? { roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {})
+      vigencia: { OR: [
+        { status: "CERRADA" },
+        { status: "LIQUIDADA", closedAt: { not: null } }
+      ] },
+      ...(req.user.role !== "ADMINISTRADOR" ? { roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {})
     };
     const [savingRows, loans, liquidations] = await Promise.all([
       prisma.saving.aggregate({ where: { deletedAt: null, date: { lte: reportDate }, ...where }, _sum: { amount: true } }),
@@ -4025,7 +4038,15 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       columns = ["Socio", "Ahorros", "Ganancia actividades", "Ganancia préstamos", "Ganancia rifas", "Comisión administrativa", "Ganancia total", "Descuentos aplicados", "Pendiente por pagar", "Valor neto final"];
       columnFields = ["member", "savings", "activityGain", "loanGain", "raffleGain", "adminCommission", "totalGain", "totalDiscountsApplied", "totalPendingPayable", "finalAmount"];
       const liquidations = await prisma.liquidation.findMany({
-        where: { ...(vigenciaId ? { vigenciaId } : {}), ...(baseMemberId ? { memberId: baseMemberId } : {}), ...(req.user.role === "SOCIO" ? { roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {}) },
+      where: {
+        ...(vigenciaId ? { vigenciaId } : {}),
+        ...(baseMemberId ? { memberId: baseMemberId } : {}),
+        vigencia: { OR: [
+          { status: "CERRADA" },
+          { status: "LIQUIDADA", closedAt: { not: null } }
+        ] },
+        ...(req.user.role !== "ADMINISTRADOR" ? { roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {})
+      },
         include: { member: { select: { firstName: true, lastName: true, role: true } } },
         orderBy: { createdAt: "desc" }
       });
@@ -4052,7 +4073,14 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       const [savings, loans, liquidations] = await Promise.all([
         prisma.saving.aggregate({ where: { deletedAt: null, ...where, ...memberWhere, date: { lte: generatedAt } }, _sum: { amount: true } }),
         prisma.loan.aggregate({ where: { deletedAt: null, ...where, ...memberWhere }, _sum: { principal: true, balance: true, pendingInterest: true, generatedInterest: true } }),
-        prisma.liquidation.aggregate({ where: { ...where, ...memberWhere, ...(req.user.role === "SOCIO" ? { roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {}) }, _sum: { finalAmount: true } })
+        prisma.liquidation.aggregate({ where: {
+          ...where, ...memberWhere,
+          vigencia: { OR: [
+            { status: "CERRADA" },
+            { status: "LIQUIDADA", closedAt: { not: null } }
+          ] },
+          ...(req.user.role !== "ADMINISTRADOR" ? { roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {})
+        }, _sum: { finalAmount: true } })
       ]);
       rows = [
         ["Ahorros", Number(savings._sum.amount || 0), "savings"],
@@ -4284,7 +4312,13 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
         where: { deletedAt: null, winnerId: { not: null }, collectedAmount: 0, distributions: { none: {} }, ...(vigenciaId ? { vigenciaId } : {}) },
         _sum: { prize: true }
       }),
-      vigenciaId ? prisma.liquidation.aggregate({ where: { vigenciaId, vigencia: { status: "LIQUIDADA" } }, _sum: { finalAmount: true }, _count: true }) : Promise.resolve(null)
+      vigenciaId ? prisma.liquidation.aggregate({
+        where: { vigenciaId, vigencia: { OR: [
+          { status: "CERRADA" },
+          { status: "LIQUIDADA", closedAt: { not: null } }
+        ] } },
+        _sum: { finalAmount: true }, _count: true
+      }) : Promise.resolve(null)
     ]);
     const adminDashboard = {
       totalAhorrado: savings._sum.amount || 0,
@@ -4308,9 +4342,17 @@ app.get("/api/liquidaciones", requirePermission("liquidaciones", "consultar"), a
       if (member?.role === "ADMINISTRADOR") return res.status(403).json({ error: "No tiene permiso para consultar información financiera de Administradores" });
     }
     const p = paginate(req.query);
-    const where = req.user.role === "SOCIO"
-      ? { memberId: req.memberId, roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } }
-      : {};
+    const where = req.user.role === "ADMINISTRADOR"
+      ? {}
+      : {
+          vigencia: { OR: [
+            { status: "CERRADA" },
+            { status: "LIQUIDADA", closedAt: { not: null } }
+          ] },
+          roleSnapshot: { not: "ADMINISTRADOR" },
+          member: { role: { not: "ADMINISTRADOR" } },
+          ...(req.user.role === "SOCIO" ? { memberId: req.memberId } : {})
+        };
     if (req.query.vigenciaId) where.vigenciaId = req.query.vigenciaId;
     if (req.query.search) where.member = {
       ...(where.member || {}),
@@ -4361,12 +4403,22 @@ app.get("/api/liquidaciones", requirePermission("liquidaciones", "consultar"), a
   } catch (error) { next(error); }
 });
 
+async function createLiquidationPreview(vigenciaId) {
+  return prisma.$transaction(async (tx) => {
+    const vigencia = await tx.vigencia.findFirst({ where: { id: vigenciaId, deletedAt: null } });
+    if (!vigencia) {
+      const error = new Error("Vigencia no encontrada");
+      error.status = 404;
+      throw error;
+    }
+    if (vigencia.status === "ABIERTA") await accrueLoanInterest(new Date(), tx, vigenciaId);
+    return loadSettlement(tx, vigenciaId, { allowPending: true });
+  }, { isolationLevel: "Serializable", timeout: 30000 });
+}
+
 app.get("/api/liquidaciones/:vigenciaId/preview", requirePermission("liquidaciones", "aprobar"), requireAdmin, async (req, res, next) => {
   try {
-    const result = await prisma.$transaction(async (tx) => {
-      await accrueLoanInterest(new Date(), tx);
-      return loadSettlement(tx, req.params.vigenciaId);
-    }, { isolationLevel: "Serializable", timeout: 30000 });
+    const result = await createLiquidationPreview(req.params.vigenciaId);
     const { loans, fees, ...preview } = result;
     res.json(preview);
   } catch (error) { if (error.status) return res.status(error.status).json({ error: error.message }); next(error); }
@@ -4378,18 +4430,20 @@ app.post("/api/liquidaciones/:vigenciaId", requirePermission("liquidaciones", "a
       return res.status(400).json({ error: "Consulte una vista previa antes de confirmar la liquidaci?n" });
     }
     const result = await prisma.$transaction(async (tx) => {
-      await accrueLoanInterest(new Date(), tx);
+      await accrueLoanInterest(new Date(), tx, req.params.vigenciaId);
       const current = await loadSettlement(tx, req.params.vigenciaId);
       if (current.fingerprint !== req.body.fingerprint) {
         const error = new Error("Los datos cambiaron. Actualice la vista previa antes de confirmar.");
         error.status = 409;
         throw error;
       }
-      await saveSettlement(tx, current, req.user.sub);
+      await saveProvisionalSettlement(tx, current);
       await audit(req, "LIQUIDATE", "vigencia", req.params.vigenciaId, {
         memberCount: current.items.length,
         totalSavings: current.totalSavings,
         totalProfit: current.totalProfit,
+        generatedAt: new Date().toISOString(),
+        status: "LIQUIDADA",
         totalDiscountsApplied: roundMoney(current.items.reduce((sum, item) => sum + Number(item.totalDiscountsApplied), 0)),
         totalPendingPayable: roundMoney(current.items.reduce((sum, item) => sum + Number(item.totalPendingPayable), 0)),
         totalFinalAmount: roundMoney(current.items.reduce((sum, item) => sum + Number(item.finalAmount), 0)),
@@ -4404,7 +4458,163 @@ app.post("/api/liquidaciones/:vigenciaId", requirePermission("liquidaciones", "a
       return current;
     }, { isolationLevel: "Serializable", timeout: 30000 });
     const { loans, fees, ...response } = result;
-    res.status(201).json(response);
+    res.status(201).json({ ...response, vigencia: { ...response.vigencia, status: "LIQUIDADA", closedAt: null } });
+  } catch (error) { if (error.status) return res.status(error.status).json({ error: error.message }); next(error); }
+});
+
+app.get("/api/liquidaciones/:vigenciaId/preview/export", requirePermission("liquidaciones", "exportar"), requireAdmin, async (req, res, next) => {
+  try {
+    const format = String(req.query.format || "pdf").toLowerCase();
+    if (!["pdf", "excel", "xlsx"].includes(format)) return res.status(400).json({ error: "Formato de archivo no válido" });
+    const result = await createLiquidationPreview(req.params.vigenciaId);
+    const { loans, fees, ...preview } = result;
+    const generatingUser = await prisma.user.findUnique({
+      where: { id: req.user.sub },
+      select: { firstName: true, lastName: true, username: true, email: true }
+    });
+    if (!generatingUser) return res.status(401).json({ error: "No fue posible identificar al usuario que genera el reporte" });
+    const generatedAt = formatGenerationTimestamp(new Date());
+    const generatedBy = [generatingUser.firstName, generatingUser.lastName].filter(Boolean).join(" ")
+      || generatingUser.username || generatingUser.email;
+    const financialColumns = [
+      ["savings", "Ahorros"],
+      ["activityGain", "Ganancia de actividades"],
+      ["loanGain", "Ganancia de préstamos"],
+      ["raffleGain", "Ganancia de rifas"],
+      ["adminCommission", "Comisión administrativa"],
+      ["totalGain", "Total ganancia"],
+      ["raffleFeesDiscounted", "Cuotas de rifa descontadas"],
+      ["loanDebtDiscounted", "Préstamos descontados"],
+      ["activityDebtDiscounted", "Actividades descontadas"],
+      ["salesDebtDiscounted", "Ventas descontadas"],
+      ["otherDebtDiscounted", "Otros ajustes descontados"],
+      ["totalDiscountsApplied", "Total descuentos aplicados"],
+      ["outstandingRaffle", "Rifas pendientes"],
+      ["outstandingLoan", "Préstamos pendientes"],
+      ["outstandingActivity", "Actividades pendientes"],
+      ["outstandingSales", "Ventas pendientes"],
+      ["outstandingOther", "Otros pendientes"],
+      ["totalPendingPayable", "Total pendiente por pagar"],
+      ["finalAmount", "Valor neto a entregar"]
+    ];
+    const columns = ["Socio", ...financialColumns.map(([, label]) => label)];
+    const rows = preview.items.map((item) => [
+      `${item.member.firstName} ${item.member.lastName}`,
+      ...financialColumns.map(([key]) => Number(item[key]))
+    ]);
+    const totals = financialColumns.map((_, columnIndex) =>
+      rows.reduce((sum, row) => sum + Number(row[columnIndex + 1] || 0), 0)
+    );
+    const rowsWithTotals = [...rows, ["Totales generales", ...totals]];
+    if (format === "excel" || format === "xlsx") {
+      const buffer = createReportWorkbook({
+        title: `Vista previa de liquidación ${preview.vigencia.year}`,
+        columns,
+        rows: rowsWithTotals,
+        generatedAt,
+        generatedBy
+      });
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", `attachment; filename="liquidacion-${preview.vigencia.year}-vista-previa.xlsx"`);
+      return res.send(buffer);
+    }
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="liquidacion-${preview.vigencia.year}-vista-previa.pdf"`);
+    const doc = new PDFDocument({ margin: 40, layout: "landscape", size: "A4" });
+    doc.pipe(res);
+    doc.fontSize(18).font("Helvetica-Bold").text("Vista previa de liquidación", { align: "center" });
+    doc.moveDown(0.3).fontSize(11).font("Helvetica").text(`Vigencia ${preview.vigencia.year}`, { align: "center" });
+    doc.moveDown();
+    const drawValue = (label, value, bold = false) => {
+      if (doc.y > doc.page.height - 65) doc.addPage();
+      const y = doc.y;
+      const left = doc.page.margins.left;
+      doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(9);
+      doc.text(label, left, y, { width: 470 });
+      doc.text(formatCopAmount(value), left + 480, y, { width: 115, align: "right" });
+      doc.moveDown(0.8);
+    };
+    preview.items.forEach((item) => {
+      if (doc.y > doc.page.height - 90) doc.addPage();
+      doc.moveDown(0.5).font("Helvetica-Bold").fontSize(12).text(`${item.member.firstName} ${item.member.lastName}`);
+      financialColumns.forEach(([key, label]) => drawValue(label, item[key], key.startsWith("total") || key === "finalAmount"));
+    });
+    if (doc.y > doc.page.height - 100) doc.addPage();
+    doc.moveDown().font("Helvetica-Bold").fontSize(13).text("Totales generales");
+    financialColumns.forEach(([, label], index) => drawValue(label, totals[index], true));
+    doc.moveDown();
+    doc.font("Helvetica-Bold").fontSize(11).text("Información de Generación");
+    doc.font("Helvetica").fontSize(9).text(`Fecha de generación: ${generatedAt}`);
+    doc.text(`Usuario que generó el reporte: ${generatedBy}`);
+    doc.end();
+  } catch (error) { if (error.status) return res.status(error.status).json({ error: error.message }); next(error); }
+});
+
+app.post("/api/liquidaciones/:vigenciaId/reabrir", requirePermission("liquidaciones", "aprobar"), requireAdmin, async (req, res, next) => {
+  try {
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+    if (reason.length < 5 || reason.length > 500) return res.status(400).json({ error: "Indique un motivo de reapertura entre 5 y 500 caracteres." });
+    const result = await prisma.$transaction(async (tx) => {
+      const reopened = await reopenSettlement(tx, req.params.vigenciaId);
+      await audit(req, "REOPEN_LIQUIDATION", "vigencia", req.params.vigenciaId, {
+        reason,
+        previousStatus: reopened.vigencia.status,
+        newStatus: reopened.status,
+        recordCount: reopened.recordCount,
+        reopenedAt: new Date().toISOString()
+      }, tx);
+      return reopened;
+    }, { isolationLevel: "Serializable", timeout: 30000 });
+    res.json({ status: result.status, message: "Liquidación reabierta. Puede corregir los movimientos y calcularla nuevamente." });
+  } catch (error) { if (error.status) return res.status(error.status).json({ error: error.message }); next(error); }
+});
+
+app.post("/api/liquidaciones/:vigenciaId/cerrar", requirePermission("liquidaciones", "aprobar"), requireAdmin, async (req, res, next) => {
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const vigencia = await tx.vigencia.findFirst({ where: { id: req.params.vigenciaId, deletedAt: null } });
+      if (!vigencia) {
+        const error = new Error("Vigencia no encontrada");
+        error.status = 404;
+        throw error;
+      }
+      if (vigencia.status === "CERRADA" || (vigencia.status === "LIQUIDADA" && vigencia.closedAt)) {
+        const error = new Error("La vigencia ya se encuentra cerrada.");
+        error.status = 409;
+        throw error;
+      }
+      if (vigencia.status !== "LIQUIDADA") {
+        const error = new Error("No es posible cerrar la vigencia sin una liquidación pendiente de aprobación.");
+        error.status = 409;
+        throw error;
+      }
+      const saved = await tx.liquidation.findMany({ where: { vigenciaId: vigencia.id } });
+      if (!saved.length) {
+        const error = new Error("No existe una liquidación registrada para cerrar.");
+        error.status = 409;
+        throw error;
+      }
+      const current = await loadSettlement(tx, vigencia.id, { allowPending: true });
+      assertSettlementMatches(saved, current);
+      await saveSettlement(tx, current, req.user.sub, { persistLiquidations: false });
+      const totals = {
+        memberCount: current.items.length,
+        totalSavings: current.totalSavings,
+        totalProfit: current.totalProfit,
+        totalDiscountsApplied: roundMoney(current.items.reduce((sum, item) => sum + Number(item.totalDiscountsApplied), 0)),
+        totalPendingPayable: roundMoney(current.items.reduce((sum, item) => sum + Number(item.totalPendingPayable), 0)),
+        totalFinalAmount: roundMoney(current.items.reduce((sum, item) => sum + Number(item.finalAmount), 0))
+      };
+      await audit(req, "CLOSE_VIGENCIA", "vigencia", vigencia.id, {
+        ...totals,
+        closedAt: new Date().toISOString(),
+        previousStatus: "LIQUIDADA",
+        newStatus: "CERRADA"
+      }, tx);
+      return totals;
+    }, { isolationLevel: "Serializable", timeout: 30000 });
+    res.json({ status: "CERRADA", totals: result, message: "Vigencia cerrada correctamente." });
   } catch (error) { if (error.status) return res.status(error.status).json({ error: error.message }); next(error); }
 });
 
@@ -4417,7 +4627,15 @@ app.get("/api/liquidaciones/:vigenciaId", requirePermission("liquidaciones", "co
     }
     const where = {
       vigenciaId: req.params.vigenciaId,
-      ...(req.user.role === "SOCIO" ? { memberId: req.memberId, roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {})
+      ...(req.user.role !== "ADMINISTRADOR" ? {
+        vigencia: { OR: [
+          { status: "CERRADA" },
+          { status: "LIQUIDADA", closedAt: { not: null } }
+        ] },
+        roleSnapshot: { not: "ADMINISTRADOR" },
+        member: { role: { not: "ADMINISTRADOR" } },
+        ...(req.user.role === "SOCIO" ? { memberId: req.memberId } : {})
+      } : {})
     };
     const items = await prisma.liquidation.findMany({ where, include: { member: { select: { id: true, firstName: true, lastName: true } }, vigencia: { select: { id: true, year: true, status: true } } }, orderBy: { member: { lastName: "asc" } } });
     res.json({ items: await applyFieldPermissions(req.user.role, "liquidaciones", items) });
@@ -4455,8 +4673,8 @@ app.delete("/api/:resource/:id", requireResourcePermission("eliminar"), requireA
           const model = { ahorros: tx.saving, prestamos: tx.loan, rifas: tx.raffle }[resource];
           const record = await model.findFirst({ where: { id, deletedAt: null }, include: { vigencia: true } });
           if (!record) { const error = new Error("Registro no encontrado"); error.status = 404; throw error; }
-          if (record.vigencia.status === "LIQUIDADA") {
-            const error = new Error("No se puede eliminar un registro de una vigencia liquidada"); error.status = 409; throw error;
+          if (record.vigencia.status !== "ABIERTA") {
+            const error = new Error("No se puede eliminar un registro de una vigencia que no está abierta"); error.status = 409; throw error;
           }
           return model.update({ where: { id }, data: { deletedAt: now, deletedBy } });
         }, { isolationLevel: "Serializable" });
