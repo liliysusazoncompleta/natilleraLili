@@ -12,7 +12,7 @@ export const roleFieldCatalog = Object.freeze({
     "raffleNumber", "raffleNumberRegisteredAt", "status", "role", "vigencia"
   ],
   usuarios: ["firstName", "lastName", "email", "username", "document", "role", "status", "member"],
-  ahorros: ["date", "amount", "observation", "member", "vigencia"],
+  ahorros: ["date", "amount", "observation", "member", "vigencia", "vigenciaYear"],
   prestamos: [
     "borrowerName", "type", "principal", "balance", "pendingInterest", "generatedInterest", "rate",
     "installments", "date", "status", "member", "vigencia", "payments", "capitalPrestadoTotal",

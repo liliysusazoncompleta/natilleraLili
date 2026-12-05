@@ -70,14 +70,14 @@ function AppRoutes() {
           <Route path="configuracion/permisos" element={<AdminOnly><Permissions /></AdminOnly>} />
           <Route path="ahorros" element={<SimpleModule title="Ahorros" endpoint="/ahorros" fields={[
           { name: "memberId", label: "Socio", optionsFrom: "/socios", optionLabel: (item) => `${item.firstName} ${item.lastName}` },
-          { name: "vigenciaId", label: "Vigencia", optionsFrom: "/vigencias", optionLabel: (item) => String(item.year) },
+          { name: "vigenciaId", label: "Año de Vigencia", optionsFrom: "/vigencias", optionLabel: (item) => String(item.year) },
           { name: "amount", label: "Monto", type: "number" },
           { name: "date", label: "Fecha", type: "date" },
           { name: "observation", label: "Observación", required: false }
         ]} filterConfig={[
           { name: "search", label: "Buscar socio u observación" },
           { name: "memberId", label: "Socio", optionsFrom: "/socios", optionLabel: (item) => `${item.firstName} ${item.lastName}` },
-          { name: "vigenciaId", label: "Vigencia", optionsFrom: "/vigencias", optionLabel: (item) => String(item.year) }
+          { name: "vigenciaId", label: "Año de Vigencia", optionsFrom: "/vigencias", optionLabel: (item) => String(item.year) }
           ]} />} />
           <Route path="prestamos" element={<SimpleModule title="Préstamos" endpoint="/prestamos" fields={[
           { name: "type", label: "Tipo de deudor", defaultValue: "SOCIO", choices: [{ value: "SOCIO", label: "Socio" }, { value: "PARTICULAR", label: "Particular" }] },
