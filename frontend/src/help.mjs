@@ -62,9 +62,9 @@ export const helpGuides = [
   {
     id: "liquidacion-admin", title: "¿Cómo calculo y cierro una liquidación?", keywords: "liquidacion liquidar vigencia cierre vista previa interes rifa comision descuento",
     category: "Administración", role: "ADMINISTRADOR", module: "liquidaciones", path: "/liquidaciones", screen: "Liquidaciones",
-    example: ["Liquidaciones", "Vigencia · Calcular vista previa", "Revisar valores · Liquidar y cerrar vigencia"],
-    steps: ["Seleccione la vigencia y pulse Calcular vista previa. Se actualizan los intereses causados, sin aplicar descuentos.", "Revise los valores de cada socio, los avisos y los bloqueos. Los sorteos abiertos no tienen distribuciones incluidas; actividades y ventas pendientes no se descuentan.", "Pulse Liquidar y cerrar vigencia y confirme. Si los datos cambiaron, vuelva a calcular la vista previa."],
-    note: "La operación de cierre no se puede deshacer desde la aplicación. Vincule el perfil de socio activo al usuario administrador si tiene una comisión de rifa asignada."
+    example: ["Liquidaciones", "Calcular vista previa · Descargar PDF/Excel", "Liquidar vigencia · Reabrir liquidación · Cerrar vigencia"],
+    steps: ["Seleccione la vigencia y pulse Calcular vista previa. Se actualizan los intereses causados, sin aplicar descuentos.", "Revise los valores de cada socio y descargue la vista previa PDF o Excel. Los sorteos abiertos no tienen distribuciones incluidas; actividades y ventas pendientes no se descuentan.", "Pulse Liquidar vigencia para guardar el cálculo pendiente de aprobación, sin cerrar la vigencia ni aplicar movimientos. Si encuentra errores, pulse Reabrir liquidación, registre el motivo, corrija los datos y calcule de nuevo.", "Cuando valide los resultados, pulse Cerrar vigencia y confirme. El cierre aplica los movimientos contables y es definitivo desde la aplicación."],
+    note: "La reapertura solo está disponible antes del cierre definitivo. Vincule el perfil de socio activo al usuario administrador si tiene una comisión de rifa asignada."
   },
   {
     id: "usuarios", title: "¿Cómo creo un usuario y vinculo un socio?", keywords: "crear usuario cuenta clave temporal socio perfil vincular administrador",

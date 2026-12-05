@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateSettlement, loadSettlement, saveSettlement } from "./liquidation.js";
+import {
+  assertSettlementMatches,
+  calculateSettlement,
+  loadSettlement,
+  reopenSettlement,
+  saveProvisionalSettlement,
+  saveSettlement
+} from "./liquidation.js";
 
 const member = (id, role = "SOCIO", userId = null) => ({ id, role, userId, vigenciaId: "v", firstName: id, lastName: "", document: id });
 const base = () => ({
@@ -256,6 +263,63 @@ test("la vista previa detecta cambios y advierte sorteos abiertos sin bloquearlo
   assert.notEqual(before.fingerprint, after.fingerprint);
   assert.equal(before.notices.length, 1);
   assert.equal(before.blockers.length, 0);
+});
+
+test("guarda una liquidación pendiente sin aplicar pagos ni cerrar la vigencia", async () => {
+  const calls = [];
+  const tx = {
+    liquidation: { create: async ({ data }) => calls.push({ type: "liquidation", data }) },
+    vigencia: { updateMany: async (args) => { calls.push({ type: "vigencia", ...args }); return { count: 1 }; } }
+  };
+  await saveProvisionalSettlement(tx, {
+    blockers: [],
+    vigencia: { id: "v", status: "ABIERTA" },
+    commissionNote: "Nota",
+    items: [{ memberId: "m", savings: "100.00", activityGain: "0.00", loanGain: "0.00", raffleGain: "0.00",
+      adminCommission: "0.00", raffleFeesDiscounted: "0.00", debtsDiscounted: "0.00", finalAmount: "100.00",
+      roleSnapshot: "SOCIO", totalGain: "0.00", totalDiscountsApplied: "0.00", totalPendingPayable: "0.00" }]
+  });
+  assert.equal(calls[0].type, "liquidation");
+  assert.equal(calls[1].type, "vigencia");
+  assert.deepEqual(calls[1].data, { status: "LIQUIDADA", closedAt: null });
+  assert.deepEqual(calls[1].where, { id: "v", status: "ABIERTA", closedAt: null });
+});
+
+test("solo cierra cuando los valores provisionales coinciden con los saldos actuales", () => {
+  const settlement = calculateSettlement(base());
+  const records = settlement.items.map((item) => ({
+    memberId: item.memberId,
+    ...Object.fromEntries([
+      "savings", "activityGain", "loanGain", "raffleGain", "adminCommission",
+      "raffleFeesDiscounted", "debtsDiscounted", "finalAmount", "totalGain",
+      "totalDiscountsApplied", "totalPendingPayable"
+    ].map((field) => [field, item[field]]))
+  }));
+  assert.equal(assertSettlementMatches(records, settlement), true);
+  assert.throws(() => assertSettlementMatches(records.slice(1), settlement), /incompleta/);
+  records[0].finalAmount = "99.00";
+  assert.throws(() => assertSettlementMatches(records, settlement), /no coincide/);
+});
+
+test("reabre solo una liquidación pendiente y elimina el snapshot provisional", async () => {
+  const calls = [];
+  const tx = {
+    vigencia: {
+      findFirst: async () => ({ id: "v", status: "LIQUIDADA", closedAt: null }),
+      updateMany: async (args) => { calls.push({ type: "update", ...args }); return { count: 1 }; }
+    },
+    liquidation: {
+      count: async () => 2,
+      deleteMany: async (args) => { calls.push({ type: "delete", ...args }); }
+    }
+  };
+  const result = await reopenSettlement(tx, "v");
+  assert.equal(result.status, "ABIERTA");
+  assert.equal(result.recordCount, 2);
+  assert.deepEqual(calls.map(({ type }) => type), ["delete", "update"]);
+  await assert.rejects(() => reopenSettlement({
+    vigencia: { findFirst: async () => ({ id: "v", status: "CERRADA", closedAt: new Date() }) }
+  }, "v"), /no es posible reabrir.*cerrada/i);
 });
 
 test("reconoce el premio histórico con ganador sin inventar un recaudo o comisión", async () => {
