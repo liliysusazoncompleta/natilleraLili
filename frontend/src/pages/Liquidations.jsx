@@ -6,18 +6,24 @@ import {
 import { api } from "../api";
 import { useAuthStore } from "../store";
 
-const money = (value) => new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 }).format(Number(value));
+const pesos = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 0 });
+const money = (value) => `$ ${pesos.format(Math.round(Number(value) || 0))}`;
 const previewGroups = [
   { label: "Ganancias y ahorros", columns: [
     ["savings", "Ahorros"], ["activityGain", "Ganancia de actividades"], ["loanGain", "Ganancia de préstamos"],
-    ["raffleGain", "Ganancia de rifas"], ["adminCommission", "Comisión administrativa"]
+    ["raffleGain", "Ganancia de rifas"], ["adminCommission", "Comisión administrativa"], ["totalGain", "Total ganancia"]
   ] },
   { label: "Descuentos aplicados", columns: [
-    ["raffleFeesDiscounted", "Cuotas de rifa descontadas"], ["loanDebtDiscounted", "Préstamos descontados"]
+    ["raffleFeesDiscounted", "Cuotas de rifa descontadas"], ["loanDebtDiscounted", "Préstamos descontados"],
+    ["activityDebtDiscounted", "Actividades descontadas"], ["salesDebtDiscounted", "Ventas descontadas"],
+    ["otherDebtDiscounted", "Otros ajustes descontados"],
+    ["totalDiscountsApplied", "Total descuentos aplicados"]
   ] },
   { label: "Pendientes por pagar", columns: [
     ["outstandingRaffle", "Rifas pendientes"], ["outstandingLoan", "Préstamos pendientes"],
-    ["outstandingActivity", "Actividades pendientes"], ["outstandingSales", "Ventas pendientes"]
+    ["outstandingActivity", "Actividades pendientes"], ["outstandingSales", "Ventas pendientes"],
+    ["outstandingOther", "Otros pendientes"],
+    ["totalPendingPayable", "Total pendiente por pagar"]
   ] },
   { label: "Neto a entregar", columns: [["finalAmount", "Valor a entregar"]] }
 ];
@@ -26,12 +32,13 @@ const previewColumns = previewGroups.flatMap((group) => group.columns);
 const historyGroups = [
   { label: "Ganancias y ahorros", columns: [
     ["savings", "Ahorros"], ["activityGain", "Ganancia de actividades"], ["loanGain", "Ganancia de préstamos"],
-    ["raffleGain", "Ganancia de rifas"], ["adminCommission", "Comisión administrativa"]
+    ["raffleGain", "Ganancia de rifas"], ["adminCommission", "Comisión administrativa"], ["totalGain", "Total ganancia"]
   ] },
   { label: "Descuentos aplicados", columns: [
-    ["raffleFeesDiscounted", "Cuotas de rifa descontadas"], ["debtsDiscounted", "Descuentos totales (incluye rifas)"]
+    ["debtsDiscounted", "Total descuentos aplicados"]
   ] },
-  { label: "Neto a entregar", columns: [["finalAmount", "Valor final"]] }
+  { label: "Pendientes por pagar", columns: [["totalPendingPayable", "Total pendiente por pagar"]] },
+  { label: "Neto a entregar", columns: [["finalAmount", "Valor neto final a entregar"]] }
 ];
 
 export default function Liquidations() {
@@ -111,7 +118,7 @@ export default function Liquidations() {
       {preview && <>
         <Alert severity="info" sx={{ mb: 2 }}>
           Esta es una estimación; no se han aplicado descuentos ni cerrado la vigencia. Se actualizan los intereses causados hasta la fecha.
-          Los saldos de actividades y ventas no se descuentan automáticamente y permanecen pendientes.
+          Se compensarán las cuotas de rifas, préstamos, actividades y ventas con el saldo disponible; cualquier saldo no cubierto permanecerá pendiente.
         </Alert>
         {preview.notices.map((notice) => <Alert key={notice} severity="warning" sx={{ mb: 1 }}>{notice}</Alert>)}
         {preview.blockers.map((blocker) => <Alert key={blocker} severity="error" sx={{ mb: 1 }}>{blocker}</Alert>)}
@@ -127,11 +134,11 @@ export default function Liquidations() {
             </TableHead>
             <TableBody>{preview.items.map((item) => <TableRow key={item.memberId}>
               <TableCell>{item.member.firstName} {item.member.lastName}</TableCell>
-              {previewColumns.map(([key]) => <TableCell key={key}>{money(item[key])}</TableCell>)}
+              {previewColumns.map(([key]) => <TableCell key={key} align="right" sx={key.startsWith("total") || key === "finalAmount" ? { fontWeight: 700 } : undefined}>{money(item[key])}</TableCell>)}
             </TableRow>)}
-              <TableRow sx={{ "& td": { fontWeight: 700, borderTop: 2 } }}>
-                <TableCell>Total por concepto</TableCell>
-                {previewColumns.map(([key]) => <TableCell key={key}>{money(preview.items.reduce((sum, item) => sum + Number(item[key] || 0), 0))}</TableCell>)}
+              <TableRow sx={{ "& td": { fontWeight: 700, borderTop: 2, backgroundColor: "action.hover" } }}>
+                <TableCell>Totales generales</TableCell>
+                {previewColumns.map(([key]) => <TableCell key={key} align="right">{money(preview.items.reduce((sum, item) => sum + Number(item[key] || 0), 0))}</TableCell>)}
               </TableRow>
             </TableBody>
           </Table>
@@ -161,12 +168,16 @@ export default function Liquidations() {
       <TableBody>{history.items.map((item) => <TableRow key={item.id}>
         <TableCell>{item.vigencia?.year || "—"}</TableCell>
         {isAdmin && <TableCell>{item.member ? `${item.member.firstName} ${item.member.lastName}` : "—"}</TableCell>}
-        {historyColumns.map(([key]) => <TableCell key={key}>{Object.hasOwn(item, key) ? money(item[key]) : "—"}</TableCell>)}
+        {historyColumns.map(([key]) => <TableCell key={key} align="right">
+          {key === "totalPendingPayable" && item[key] == null ? "No disponible" : Object.hasOwn(item, key) ? money(item[key]) : "—"}
+        </TableCell>)}
         <TableCell>{item.commissionNote || "Sin detalle histórico"}</TableCell>
       </TableRow>)}
       {history.items.length > 0 && <TableRow sx={{ "& td": { fontWeight: 700, borderTop: 2 } }}>
         <TableCell colSpan={isAdmin ? 2 : 1}>Total por concepto</TableCell>
-        {historyColumns.map(([key]) => <TableCell key={key}>{Object.hasOwn(history.totals || {}, key) ? money(history.totals[key]) : "—"}</TableCell>)}
+        {historyColumns.map(([key]) => <TableCell key={key} align="right">
+          {key === "totalPendingPayable" && history.totals?.[key] == null ? "No disponible" : Object.hasOwn(history.totals || {}, key) ? money(history.totals[key]) : "—"}
+        </TableCell>)}
         <TableCell />
       </TableRow>}
       {!history.items.length && <TableRow><TableCell colSpan={historyColumns.length + (isAdmin ? 3 : 2)}>No hay liquidaciones registradas.</TableCell></TableRow>}

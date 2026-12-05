@@ -6,12 +6,12 @@ const member = (id, role = "SOCIO", userId = null) => ({ id, role, userId, vigen
 const base = () => ({
   members: [member("a", "ADMINISTRADOR", "admin"), member("b")],
   savings: [{ memberId: "a", amount: "100.00" }, { memberId: "b", amount: "100.00" }],
-  activities: [], payments: [], loans: [], fees: [], distributions: []
+  activities: [], payments: [], loans: [], fees: [], distributions: [], otherDebts: []
 });
 
 test("reparte sin crear dinero y suma premios, reparto y comisión mensual a sus destinatarios", () => {
   const data = base();
-  data.activities = [{ name: "Actividad", income: "100.00", participantCost: "20.00", participants: [{ memberId: "b", gain: "100.00", payments: [{ amount: "5.00" }] }], sales: [{ memberId: "b", quantity: 2, unitPrice: "10.00", payments: [{ amount: "3.00" }] }] }];
+  data.activities = [{ id: "activity-1", name: "Actividad", income: "100.00", participantCost: "20.00", participants: [{ memberId: "b", gain: "100.00", payments: [{ amount: "5.00" }] }], sales: [{ id: "sale-1", memberId: "b", quantity: 2, unitPrice: "10.00", payments: [{ amount: "3.00" }] }] }];
   data.payments = [{ interest: "100.00" }];
   data.distributions = [
     { id: "1", type: "ADMINISTRADOR", userId: "admin", amount: "3.00" },
@@ -21,12 +21,129 @@ test("reparte sin crear dinero y suma premios, reparto y comisión mensual a sus
   const result = calculateSettlement(data);
   assert.deepEqual(result.blockers, []);
   assert.equal(result.items[0].finalAmount, "198.10");
-  assert.equal(result.items[1].finalAmount, "301.90");
+  assert.equal(result.items[1].finalAmount, "269.90");
   assert.equal(result.items[0].adminCommission, "9.60");
   assert.equal(result.items[1].raffleGain, "57.00");
-  assert.equal(result.items[1].outstandingActivity, "15.00");
-  assert.equal(result.items[1].outstandingSales, "17.00");
+  assert.equal(result.items[1].activityDebtDiscounted, "15.00");
+  assert.equal(result.items[1].salesDebtDiscounted, "17.00");
+  assert.equal(result.items[1].totalDiscountsApplied, "32.00");
+  assert.equal(result.items[1].totalPendingPayable, "0.00");
+  assert.equal(result.items[1].outstandingActivity, "0.00");
+  assert.equal(result.items[1].outstandingSales, "0.00");
+  assert.equal(
+    Number(result.items[1].savings) + Number(result.items[1].totalGain) - Number(result.items[1].totalDiscountsApplied),
+    Number(result.items[1].finalAmount)
+  );
   assert.equal(result.totalProfit, "200.00");
+});
+
+test("aplica saldos disponibles a las obligaciones y conserva lo que no alcanza como pendiente", () => {
+  const data = base();
+  data.members = [member("b")];
+  data.savings = [{ memberId: "b", amount: "10.00" }];
+  data.activities = [{
+    id: "activity-1", name: "Actividad", income: "0.00", participantCost: "20.00",
+    participants: [{ memberId: "b", gain: "0.00", payments: [] }],
+    sales: [{ id: "sale-1", memberId: "b", quantity: 2, unitPrice: "10.00", payments: [] }]
+  }];
+  const result = calculateSettlement(data);
+  const item = result.items[0];
+  assert.equal(item.activityDebtDiscounted, "10.00");
+  assert.equal(item.salesDebtDiscounted, "0.00");
+  assert.equal(item.outstandingActivity, "10.00");
+  assert.equal(item.outstandingSales, "20.00");
+  assert.equal(item.totalPendingPayable, "30.00");
+  assert.equal(item.finalAmount, "0.00");
+});
+
+test("descuenta obligaciones manuales solo cuando puede saldarlas por completo", () => {
+  const data = base();
+  data.members = [member("b")];
+  data.savings = [{ memberId: "b", amount: "10.00" }];
+  data.otherDebts = [
+    { id: "debt-1", memberId: "b", amount: "7.00", status: "PENDIENTE" },
+    { id: "debt-2", memberId: "b", amount: "8.00", status: "PENDIENTE" },
+    { id: "debt-3", memberId: "b", amount: "100.00", status: "PAGADA" }
+  ];
+  const item = calculateSettlement(data).items[0];
+  assert.equal(item.otherDebtDiscounted, "7.00");
+  assert.equal(item.outstandingOther, "8.00");
+  assert.equal(item.totalPendingPayable, "8.00");
+  assert.equal(item.finalAmount, "3.00");
+  assert.deepEqual(item.otherDebtPayments.map((payment) => payment.debtId), ["debt-1"]);
+
+  const updatedDebts = [];
+  return saveSettlement({
+    raffleMemberPayment: { updateMany: async () => ({ count: 1 }) },
+    loan: { updateMany: async () => ({ count: 1 }) },
+    loanPayment: { create: async () => ({}) },
+    activityParticipantPayment: { create: async () => ({}) },
+    activitySalePayment: { create: async () => ({}) },
+    debt: { updateMany: async ({ where, data: update }) => {
+      updatedDebts.push({ where, data: update });
+      return { count: 1 };
+    } },
+    liquidation: { create: async () => ({}) },
+    vigencia: { updateMany: async () => ({ count: 1 }) }
+  }, {
+    blockers: [], vigencia: { id: "v", year: 2026, status: "ABIERTA" }, fees: [], loans: [], items: [item]
+  }, "admin-user").then(() => assert.deepEqual(updatedDebts, [
+    { where: { id: "debt-1", memberId: "b", status: "PENDIENTE", deletedAt: null, amount: "7.00" }, data: { status: "DESCONTADA" } }
+  ]));
+});
+
+test("registra los pagos automáticos de actividades y ventas con el usuario liquidador", async () => {
+  const recorded = [];
+  let savedLiquidation;
+  const tx = {
+    raffleMemberPayment: { updateMany: async () => ({ count: 1 }) },
+    loan: { updateMany: async () => ({ count: 1 }) },
+    loanPayment: { create: async () => ({}) },
+    activityParticipantPayment: { create: async ({ data }) => recorded.push({ type: "activity", ...data }) },
+    activitySalePayment: { create: async ({ data }) => recorded.push({ type: "sale", ...data }) },
+    debt: { updateMany: async () => ({ count: 1 }) },
+    liquidation: { create: async ({ data }) => { savedLiquidation = data; return {}; } },
+    vigencia: { updateMany: async () => ({ count: 1 }) }
+  };
+  await saveSettlement(tx, {
+    blockers: [],
+    vigencia: { id: "v", year: 2026, status: "ABIERTA" },
+    fees: [],
+    loans: [],
+    items: [{
+      memberId: "member-1",
+      savings: "20.00",
+      activityGain: "0.00",
+      loanGain: "0.00",
+      raffleGain: "0.00",
+      adminCommission: "0.00",
+      raffleFeesDiscounted: "0.00",
+      debtsDiscounted: "20.00",
+      finalAmount: "0.00",
+      roleSnapshot: "SOCIO",
+      totalGain: "0.00",
+      totalDiscountsApplied: "20.00",
+      totalPendingPayable: "0.00",
+      loanPayments: [],
+      activityPayments: [{ activityId: "activity-1", memberId: "member-1", amount: 1200 }],
+      salesPayments: [{ saleId: "sale-1", amount: 800 }],
+      otherDebtPayments: []
+    }]
+  }, "admin-user");
+
+  assert.deepEqual(recorded, [
+    {
+      type: "activity", activityId: "activity-1", memberId: "member-1", amount: "12.00",
+      observations: "Descuento automático en liquidación de vigencia 2026", recordedById: "admin-user"
+    },
+    {
+      type: "sale", saleId: "sale-1", amount: "8.00",
+      observations: "Descuento automático en liquidación de vigencia 2026", recordedById: "admin-user"
+    }
+  ]);
+  assert.equal(savedLiquidation.totalGain, "0.00");
+  assert.equal(savedLiquidation.totalDiscountsApplied, "20.00");
+  assert.equal(savedLiquidation.totalPendingPayable, "0.00");
 });
 
 test("incluye y reparte en el cierre los intereses descontados, con descuentos de rifa primero", () => {
@@ -126,6 +243,7 @@ test("la vista previa detecta cambios y advierte sorteos abiertos sin bloquearlo
     activity: { findMany: async () => data.activities },
     loanPayment: { findMany: async () => data.payments },
     loan: { findMany: async () => data.loans },
+    debt: { findMany: async () => data.otherDebts },
     raffleMemberPayment: { findMany: async () => data.fees },
     raffleProgramDistribution: { findMany: async () => data.distributions },
     raffleMonth: { findMany: async () => [], count: async () => 1 },
@@ -149,6 +267,7 @@ test("reconoce el premio histórico con ganador sin inventar un recaudo o comisi
     activity: { findMany: async () => [] },
     loanPayment: { findMany: async () => [] },
     loan: { findMany: async () => [] },
+    debt: { findMany: async () => [] },
     raffleMemberPayment: { findMany: async () => [] },
     raffleProgramDistribution: { findMany: async () => [] },
     raffleMonth: { findMany: async () => [], count: async () => 0 },

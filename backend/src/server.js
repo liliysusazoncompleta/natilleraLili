@@ -158,7 +158,7 @@ async function applyFieldPermissions(role, module, items) {
   actividades: ["id", "name", "description", "date", "participantCost", "participants"],
     rifas: ["id", "date", "winningNumber", "winnerId", "winner", "prize", "distributions"],
     deudas: ["id", "loanId", "memberId", "member", "borrowerName", "concept", "principal", "capitalPendiente", "interesesPendientes", "amount", "totalAbonado", "lastPaymentDate", "status", "paymentHistoryMismatch"],
-    liquidaciones: ["id", "vigencia", "savings", "activityGain", "loanGain", "raffleGain", "raffleFeesDiscounted", "finalAmount", "commissionNote"]
+    liquidaciones: ["id", "vigencia", "savings", "activityGain", "loanGain", "raffleGain", "adminCommission", "raffleFeesDiscounted", "debtsDiscounted", "totalGain", "totalDiscountsApplied", "totalPendingPayable", "finalAmount", "commissionNote"]
   }[module] || ["id"];
 
   return items.map((item) => Object.fromEntries(
@@ -3984,7 +3984,7 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       ];
     } else if (reportId === "liquidation") {
       title = "Liquidación anual";
-      columns = ["Socio", "Ahorros", "Ganancia actividades", "Ganancia préstamos", "Ganancia rifas", "Descuentos rifa", "Valor final"];
+      columns = ["Socio", "Ahorros", "Ganancia actividades", "Ganancia préstamos", "Ganancia rifas", "Comisión administrativa", "Ganancia total", "Descuentos aplicados", "Pendiente por pagar", "Valor neto final"];
       const liquidations = await prisma.liquidation.findMany({
         where: { ...(vigenciaId ? { vigenciaId } : {}), ...(baseMemberId ? { memberId: baseMemberId } : {}) },
         include: { member: true },
@@ -3996,7 +3996,10 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
         Number(liquidation.activityGain),
         Number(liquidation.loanGain),
         Number(liquidation.raffleGain),
-        Number(liquidation.raffleFeesDiscounted),
+        Number(liquidation.adminCommission),
+        Number(liquidation.totalGain ?? Number(liquidation.activityGain) + Number(liquidation.loanGain) + Number(liquidation.raffleGain) + Number(liquidation.adminCommission)),
+        Number(liquidation.totalDiscountsApplied ?? liquidation.debtsDiscounted),
+        liquidation.totalPendingPayable == null ? "No disponible" : Number(liquidation.totalPendingPayable),
         Number(liquidation.finalAmount)
       ]);
     } else {
@@ -4213,9 +4216,11 @@ app.get("/api/liquidaciones", requirePermission("liquidaciones", "consultar"), a
       prisma.liquidation.count({ where }),
       prisma.liquidation.aggregate({
         where,
+        _count: { totalPendingPayable: true },
         _sum: {
           savings: true, activityGain: true, loanGain: true, raffleGain: true,
-          adminCommission: true, raffleFeesDiscounted: true, debtsDiscounted: true, finalAmount: true
+          adminCommission: true, raffleFeesDiscounted: true, debtsDiscounted: true,
+          totalGain: true, totalDiscountsApplied: true, totalPendingPayable: true, finalAmount: true
         }
       })
     ]);
@@ -4227,9 +4232,19 @@ app.get("/api/liquidaciones", requirePermission("liquidaciones", "consultar"), a
       adminCommission: aggregate._sum.adminCommission || 0,
       raffleFeesDiscounted: aggregate._sum.raffleFeesDiscounted || 0,
       debtsDiscounted: aggregate._sum.debtsDiscounted || 0,
+      totalGain: aggregate._sum.totalGain || 0,
+      totalDiscountsApplied: aggregate._sum.totalDiscountsApplied || 0,
+      totalPendingPayable: aggregate._count.totalPendingPayable === total
+        ? aggregate._sum.totalPendingPayable || 0
+        : null,
       finalAmount: aggregate._sum.finalAmount || 0
     });
-    res.json({ items: await applyFieldPermissions(req.user.role, "liquidaciones", items), totals, total, page: p.page, pageSize: p.pageSize });
+    const enrichedItems = items.map((item) => ({
+      ...item,
+      totalGain: item.totalGain ?? Number(item.activityGain) + Number(item.loanGain) + Number(item.raffleGain) + Number(item.adminCommission),
+      totalDiscountsApplied: item.totalDiscountsApplied ?? Number(item.debtsDiscounted)
+    }));
+    res.json({ items: await applyFieldPermissions(req.user.role, "liquidaciones", enrichedItems), totals, total, page: p.page, pageSize: p.pageSize });
   } catch (error) { next(error); }
 });
 
@@ -4258,7 +4273,21 @@ app.post("/api/liquidaciones/:vigenciaId", requirePermission("liquidaciones", "a
         throw error;
       }
       await saveSettlement(tx, current, req.user.sub);
-      await audit(req, "LIQUIDATE", "vigencia", req.params.vigenciaId, { memberCount: current.items.length, totalProfit: current.totalProfit }, tx);
+      await audit(req, "LIQUIDATE", "vigencia", req.params.vigenciaId, {
+        memberCount: current.items.length,
+        totalSavings: current.totalSavings,
+        totalProfit: current.totalProfit,
+        totalDiscountsApplied: roundMoney(current.items.reduce((sum, item) => sum + Number(item.totalDiscountsApplied), 0)),
+        totalPendingPayable: roundMoney(current.items.reduce((sum, item) => sum + Number(item.totalPendingPayable), 0)),
+        totalFinalAmount: roundMoney(current.items.reduce((sum, item) => sum + Number(item.finalAmount), 0)),
+        members: current.items.map((item) => ({
+          memberId: item.memberId,
+          totalGain: item.totalGain,
+          totalDiscountsApplied: item.totalDiscountsApplied,
+          totalPendingPayable: item.totalPendingPayable,
+          finalAmount: item.finalAmount
+        }))
+      }, tx);
       return current;
     }, { isolationLevel: "Serializable", timeout: 30000 });
     const { loans, fees, ...response } = result;
