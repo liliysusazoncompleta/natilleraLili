@@ -5,7 +5,8 @@ import { useAuthStore } from "../store";
 import { dateInputValue, displayValue, formatDateValue, isInternalIdentifierField, labelForField } from "../localization";
 import FilterBar from "../components/FilterBar";
 
-const currency = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 });
+const wholePesos = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 0 });
+const currency = (value) => `$ ${wholePesos.format(Math.round(Number(value) || 0))}`;
 
 export default function SimpleModule({ title, endpoint, fields = [], filterConfig = [] }) {
   const user = useAuthStore((state) => state.user);
@@ -21,6 +22,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
   const [optionsError, setOptionsError] = useState("");
   const [latestSaving, setLatestSaving] = useState(null);
   const [savingTotal, setSavingTotal] = useState(null);
+  const [savingRefreshVersion, setSavingRefreshVersion] = useState(0);
   const [filters, setFilters] = useState(Object.fromEntries(filterConfig.map((filter) => [filter.name, ""])));
   const [filterOptions, setFilterOptions] = useState({});
 
@@ -47,7 +49,8 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
       lastPaymentDate: dateInputValue(item.lastPaymentDate),
       activityCommissionPercent: String(item.activityCommissionPercent),
       loanCommissionPercent: String(item.loanCommissionPercent),
-      raffleCommissionPercent: String(item.raffleCommissionPercent)
+      raffleCommissionPercent: String(item.raffleCommissionPercent),
+      allowMultipleRaffleWinners: String(item.allowMultipleRaffleWinners)
     };
     setError("");
     setEditing(item);
@@ -59,7 +62,14 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
   useEffect(() => {
     const timer = window.setTimeout(load, 250);
     return () => window.clearTimeout(timer);
-  }, [endpoint, title, JSON.stringify(filters)]);
+  }, [endpoint, title, JSON.stringify(filters), savingRefreshVersion]);
+
+  useEffect(() => {
+    if (endpoint !== "/ahorros") return undefined;
+    const refresh = () => setSavingRefreshVersion((version) => version + 1);
+    window.addEventListener("natillera:data-changed", refresh);
+    return () => window.removeEventListener("natillera:data-changed", refresh);
+  }, [endpoint]);
 
   useEffect(() => {
     const fieldsWithOptions = fields.filter((field) => field.optionsFrom);
@@ -125,15 +135,15 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
   }, [endpoint, open, form.memberId, form.vigenciaId]);
 
   useEffect(() => {
-    if (endpoint !== "/ahorros" || !filters.memberId) {
+    if (endpoint !== "/ahorros") {
       setSavingTotal(null);
       return undefined;
     }
 
     let active = true;
     setSavingTotal({ status: "loading" });
-    const params = { memberId: filters.memberId, pageSize: 1 };
-    if (filters.vigenciaId) params.vigenciaId = filters.vigenciaId;
+    const params = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
+    params.pageSize = 1;
     api.get(endpoint, { params })
       .then(({ data }) => {
         if (active) setSavingTotal({ status: "loaded", amount: Number(data.sum || 0) });
@@ -146,7 +156,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
       });
 
     return () => { active = false; };
-  }, [endpoint, filters.memberId, filters.vigenciaId]);
+  }, [endpoint, JSON.stringify(filters), savingRefreshVersion]);
 
   function openCreate() {
     setError("");
@@ -245,7 +255,7 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
     ? (endpoint === "/prestamos"
       ? ["borrowerName", "memberId", "type", "date", "principal", "balance", "generatedInterest", "pendingInterest", "rate", "status"].filter((key) => key in items[0])
       : endpoint === "/vigencias"
-        ? ["year", "status", "collectionFrequencyDays", "startDate", "lastPaymentDate", "activityCommissionPercent", "loanCommissionPercent", "raffleCommissionPercent"].filter((key) => key in items[0])
+        ? ["year", "status", "collectionFrequencyDays", "startDate", "lastPaymentDate", "activityCommissionPercent", "loanCommissionPercent", "raffleCommissionPercent", "allowMultipleRaffleWinners"].filter((key) => key in items[0])
         : Object.keys(items[0]).filter((key) => !isInternalIdentifierField(key) && typeof items[0][key] !== "object").slice(0, 6))
     : [];
 
@@ -266,15 +276,17 @@ export default function SimpleModule({ title, endpoint, fields = [], filterConfi
           onClear={() => setFilters(Object.fromEntries(filterConfig.map((filter) => [filter.name, ""])))}
         />
       )}
-      {endpoint === "/ahorros" && filters.memberId && (
-        <Card sx={{ p: 2, mb: 2 }}>
+      {endpoint === "/ahorros" && (
+        <Card sx={{ p: 2.5, mb: 2, borderLeft: 5, borderColor: "success.main", background: "linear-gradient(110deg, #f1f8f2, #ffffff)" }}>
           <Typography variant="subtitle2" color="text.secondary">
-            Total ahorrado del socio seleccionado
+            Total Ahorrado a la Fecha
             {filters.vigenciaId && ` · Vigencia ${filterOptions.vigenciaId?.find((option) => option.value === filters.vigenciaId)?.label || ""}`}
             {!filters.vigenciaId && " · Todas las vigencias"}
+            {filters.memberId && ` · ${filterOptions.memberId?.find((option) => option.value === filters.memberId)?.label || "Socio seleccionado"}`}
+            {filters.search && " · Búsqueda aplicada"}
           </Typography>
           {savingTotal?.status === "loading" && <CircularProgress size={22} sx={{ mt: 1 }} />}
-          {savingTotal?.status === "loaded" && <Typography variant="h5">{currency.format(savingTotal.amount)}</Typography>}
+          {savingTotal?.status === "loaded" && <Typography variant="h4" fontWeight={700} color="success.dark">{currency(savingTotal.amount)}</Typography>}
           {savingTotal?.status === "error" && <Alert severity="error" sx={{ mt: 1 }}>{savingTotal.message}</Alert>}
         </Card>
       )}

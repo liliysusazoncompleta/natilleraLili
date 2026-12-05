@@ -196,7 +196,7 @@ export default function Members({ endpoint = "/socios", profileOnly = false }) {
               <Grid size={{ xs: 12, sm: 6 }}><TextField required fullWidth label="Nombres" value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} /></Grid>
               <Grid size={{ xs: 12, sm: 6 }}><TextField required fullWidth label="Apellidos" value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} /></Grid>
               <Grid size={{ xs: 12, sm: 6 }}><TextField fullWidth label="Teléfono" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></Grid>
-              <Grid size={{ xs: 12, sm: 6 }}><TextField fullWidth label="Número rifa" value={form.raffleNumber} onChange={(e) => setForm({ ...form, raffleNumber: e.target.value })} /></Grid>
+              <Grid size={{ xs: 12, sm: 6 }}><TextField fullWidth label="Número rifa" value={form.raffleNumber} inputProps={{ maxLength: 4, inputMode: "numeric", pattern: "[0-9]{2,4}" }} helperText="Ingrese de 2 a 4 cifras." onChange={(e) => setForm({ ...form, raffleNumber: e.target.value.replace(/\D/g, "").slice(0, 4) })} /></Grid>
               <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField select required fullWidth label="Vigencia" value={form.vigenciaId} onChange={(e) => setForm({ ...form, vigenciaId: e.target.value })}>
                   {vigencias.map((vigencia) => <MenuItem key={vigencia.id} value={vigencia.id}>{vigencia.year}</MenuItem>)}

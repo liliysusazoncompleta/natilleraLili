@@ -10,6 +10,7 @@ const fieldLabels = {
   activityCommissionPercent: "Comisión por actividades (%)",
   loanCommissionPercent: "Comisión por préstamos (%)",
   raffleCommissionPercent: "Comisión por rifas (%)",
+  allowMultipleRaffleWinners: "Permitir múltiples ganadores",
   closedAt: "Fecha de cierre",
   createdAt: "Fecha de creación",
   updatedAt: "Última actualización",

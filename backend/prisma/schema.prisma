@@ -66,37 +66,37 @@ enum UserStatus {
 }
 
 model User {
-  id                         String                      @id @default(cuid())
-  email                      String                      @unique @map("correo")
-  passwordHash               String                      @map("clave_hash")
-  role                       Role                        @default(ADMINISTRADOR) @map("rol")
-  firstName                  String                      @default("") @map("nombres")
-  lastName                   String                      @default("") @map("apellidos")
-  document                   String?                     @unique @map("documento")
-  username                   String                      @unique @default(cuid()) @map("nombre_usuario")
-  status                     UserStatus                  @default(ACTIVO) @map("estado")
-  lastLoginAt                DateTime?                   @map("ultimo_acceso") @db.Timestamptz(3)
-  failedLoginAttempts        Int                         @default(0) @map("intentos_fallidos")
-  lockedUntil                DateTime?                   @map("bloqueado_hasta") @db.Timestamptz(3)
+  id                         String                       @id @default(cuid())
+  email                      String                       @unique @map("correo")
+  passwordHash               String                       @map("clave_hash")
+  role                       Role                         @default(ADMINISTRADOR) @map("rol")
+  firstName                  String                       @default("") @map("nombres")
+  lastName                   String                       @default("") @map("apellidos")
+  document                   String?                      @unique @map("documento")
+  username                   String                       @unique @default(cuid()) @map("nombre_usuario")
+  status                     UserStatus                   @default(ACTIVO) @map("estado")
+  lastLoginAt                DateTime?                    @map("ultimo_acceso") @db.Timestamptz(3)
+  failedLoginAttempts        Int                          @default(0) @map("intentos_fallidos")
+  lockedUntil                DateTime?                    @map("bloqueado_hasta") @db.Timestamptz(3)
   member                     Member?
   refreshTokens              RefreshToken[]
   auditLogs                  AuditLog[]
   accessLogs                 AccessLog[]
-  recordedPayments           LoanPayment[]               @relation("PaymentRecorder")
-  raffleDistributions        RaffleDistribution[]        @relation("RaffleDistributionUser")
-  rafflePayments             RaffleMemberPayment[]       @relation("RafflePaymentRecorder")
-  annulledRafflePayments     RaffleMemberPayment[]       @relation("RafflePaymentAnnulment")
-  monthlyRaffleDistributions RaffleProgramDistribution[] @relation("MonthlyRaffleDistributionUser")
-  recordedActivityPayments  ActivityParticipantPayment[] @relation("ActivityPaymentRecorder")
-  recordedSalePayments      ActivitySalePayment[]        @relation("ActivitySalePaymentRecorder")
-  createdRulePeriods        RulePeriod[]                @relation("RulePeriodCreator")
-  uploadedRuleVersions      RuleVersion[]               @relation("RuleVersionUploader")
-  ruleConsultationContacts  RuleConsultationContact[]
-  ruleChangeEntries         RuleChangeLog[]
-  createdAt                  DateTime                    @default(now()) @map("creado_en") @db.Timestamptz(3)
-  updatedAt                  DateTime                    @default(now()) @updatedAt @map("actualizado_en") @db.Timestamptz(3)
-  deletedAt                  DateTime?                   @map("eliminado_en") @db.Timestamptz(3)
-  deletedBy                  String?                     @map("eliminado_por")
+  recordedPayments           LoanPayment[]                @relation("PaymentRecorder")
+  raffleDistributions        RaffleDistribution[]         @relation("RaffleDistributionUser")
+  rafflePayments             RaffleMemberPayment[]        @relation("RafflePaymentRecorder")
+  annulledRafflePayments     RaffleMemberPayment[]        @relation("RafflePaymentAnnulment")
+  monthlyRaffleDistributions RaffleProgramDistribution[]  @relation("MonthlyRaffleDistributionUser")
+  recordedActivityPayments   ActivityParticipantPayment[] @relation("ActivityPaymentRecorder")
+  recordedSalePayments       ActivitySalePayment[]        @relation("ActivitySalePaymentRecorder")
+  createdRulePeriods         RulePeriod[]                 @relation("RulePeriodCreator")
+  uploadedRuleVersions       RuleVersion[]                @relation("RuleVersionUploader")
+  ruleConsultationContacts   RuleConsultationContact[]
+  ruleChangeEntries          RuleChangeLog[]
+  createdAt                  DateTime                     @default(now()) @map("creado_en") @db.Timestamptz(3)
+  updatedAt                  DateTime                     @default(now()) @updatedAt @map("actualizado_en") @db.Timestamptz(3)
+  deletedAt                  DateTime?                    @map("eliminado_en") @db.Timestamptz(3)
+  deletedBy                  String?                      @map("eliminado_por")
 
   @@map("usuario")
 }
@@ -155,29 +155,30 @@ model RefreshToken {
 }
 
 model Vigencia {
-  id                     String         @id @default(cuid())
-  year                   Int            @unique @map("anio")
-  status                 VigenciaStatus @default(ABIERTA) @map("estado")
-  collectionFrequencyDays Int            @default(30) @map("frecuencia_recaudo_dias")
-  startDate              DateTime       @map("fecha_inicio") @db.Date
-  lastPaymentDate        DateTime       @map("fecha_ultimo_pago") @db.Date
-  activityCommissionPercent Decimal     @default(3) @map("comision_actividades_pct") @db.Decimal(5, 2)
-  loanCommissionPercent     Decimal     @default(3) @map("comision_prestamos_pct") @db.Decimal(5, 2)
-  raffleCommissionPercent   Decimal     @default(3) @map("comision_rifas_pct") @db.Decimal(5, 2)
-  closedAt               DateTime?      @map("cerrada_en") @db.Timestamptz(3)
-  members                Member[]
-  savings                Saving[]
-  loans                  Loan[]
-  activities             Activity[]
-  raffles                Raffle[]
-  raffleProgram          RaffleProgram?
-  debts                  Debt[]
-  liquidations           Liquidation[]
-  rules                  RulePeriod?
-  createdAt              DateTime       @default(now()) @map("creado_en") @db.Timestamptz(3)
-  updatedAt              DateTime       @default(now()) @updatedAt @map("actualizado_en") @db.Timestamptz(3)
-  deletedAt              DateTime?      @map("eliminado_en") @db.Timestamptz(3)
-  deletedBy              String?        @map("eliminado_por")
+  id                         String         @id @default(cuid())
+  year                       Int            @unique @map("anio")
+  status                     VigenciaStatus @default(ABIERTA) @map("estado")
+  collectionFrequencyDays    Int            @default(30) @map("frecuencia_recaudo_dias")
+  startDate                  DateTime       @map("fecha_inicio") @db.Date
+  lastPaymentDate            DateTime       @map("fecha_ultimo_pago") @db.Date
+  activityCommissionPercent  Decimal        @default(3) @map("comision_actividades_pct") @db.Decimal(5, 2)
+  loanCommissionPercent      Decimal        @default(3) @map("comision_prestamos_pct") @db.Decimal(5, 2)
+  raffleCommissionPercent    Decimal        @default(3) @map("comision_rifas_pct") @db.Decimal(5, 2)
+  allowMultipleRaffleWinners Boolean        @default(false) @map("permitir_multiples_ganadores_rifa")
+  closedAt                   DateTime?      @map("cerrada_en") @db.Timestamptz(3)
+  members                    Member[]
+  savings                    Saving[]
+  loans                      Loan[]
+  activities                 Activity[]
+  raffles                    Raffle[]
+  raffleProgram              RaffleProgram?
+  debts                      Debt[]
+  liquidations               Liquidation[]
+  rules                      RulePeriod?
+  createdAt                  DateTime       @default(now()) @map("creado_en") @db.Timestamptz(3)
+  updatedAt                  DateTime       @default(now()) @updatedAt @map("actualizado_en") @db.Timestamptz(3)
+  deletedAt                  DateTime?      @map("eliminado_en") @db.Timestamptz(3)
+  deletedBy                  String?        @map("eliminado_por")
 
   @@map("vigencia")
 }
@@ -193,6 +194,7 @@ model Member {
   address                    String?                     @map("direccion")
   joinedAt                   DateTime                    @default(now()) @map("fecha_ingreso") @db.Timestamptz(3)
   raffleNumber               String?                     @map("numero_rifa")
+  raffleNumberRegisteredAt   DateTime?                   @map("numero_rifa_registrado_en") @db.Timestamptz(3)
   role                       Role                        @default(SOCIO) @map("rol")
   status                     MemberStatus                @default(ACTIVO) @map("estado")
   vigenciaId                 String                      @map("vigencia_id")
@@ -240,32 +242,32 @@ model Saving {
 }
 
 model Activity {
-  id           String                @id @default(cuid())
-  name         String                @map("nombre")
-  description  String?               @map("descripcion")
-  date         DateTime              @default(now()) @map("fecha") @db.Timestamptz(3)
-  income       Decimal               @map("ingresos") @db.Decimal(14, 2)
-  costs        Decimal               @map("costos") @db.Decimal(14, 2)
-  participantCost Decimal             @default(0) @map("valor_por_participante") @db.Decimal(14, 2)
-  vigenciaId   String                @map("vigencia_id")
-  vigencia     Vigencia              @relation(fields: [vigenciaId], references: [id])
-  participants ActivityParticipant[]
-  products     ActivityProduct[]
-  sales        ActivitySale[]
-  createdAt    DateTime              @default(now()) @map("creado_en") @db.Timestamptz(3)
-  deletedAt    DateTime?             @map("eliminado_en") @db.Timestamptz(3)
-  deletedBy    String?               @map("eliminado_por")
+  id              String                @id @default(cuid())
+  name            String                @map("nombre")
+  description     String?               @map("descripcion")
+  date            DateTime              @default(now()) @map("fecha") @db.Timestamptz(3)
+  income          Decimal               @map("ingresos") @db.Decimal(14, 2)
+  costs           Decimal               @map("costos") @db.Decimal(14, 2)
+  participantCost Decimal               @default(0) @map("valor_por_participante") @db.Decimal(14, 2)
+  vigenciaId      String                @map("vigencia_id")
+  vigencia        Vigencia              @relation(fields: [vigenciaId], references: [id])
+  participants    ActivityParticipant[]
+  products        ActivityProduct[]
+  sales           ActivitySale[]
+  createdAt       DateTime              @default(now()) @map("creado_en") @db.Timestamptz(3)
+  deletedAt       DateTime?             @map("eliminado_en") @db.Timestamptz(3)
+  deletedBy       String?               @map("eliminado_por")
 
   @@index([vigenciaId, date])
   @@map("actividad")
 }
 
 model ActivityParticipant {
-  activityId String   @map("actividad_id")
-  activity   Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
-  memberId   String   @map("socio_id")
-  member     Member   @relation(fields: [memberId], references: [id])
-  gain       Decimal  @default(0) @map("ganancia") @db.Decimal(14, 2)
+  activityId String                       @map("actividad_id")
+  activity   Activity                     @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  memberId   String                       @map("socio_id")
+  member     Member                       @relation(fields: [memberId], references: [id])
+  gain       Decimal                      @default(0) @map("ganancia") @db.Decimal(14, 2)
   payments   ActivityParticipantPayment[]
 
   @@id([activityId, memberId])
@@ -273,16 +275,16 @@ model ActivityParticipant {
 }
 
 model ActivityParticipantPayment {
-  id            String              @id @default(cuid())
-  activityId    String              @map("actividad_id")
-  memberId      String              @map("socio_id")
-  participant   ActivityParticipant @relation(fields: [activityId, memberId], references: [activityId, memberId], onDelete: Restrict)
-  amount        Decimal             @map("valor") @db.Decimal(14, 2)
-  paidAt        DateTime            @default(now()) @map("pagado_en") @db.Timestamptz(3)
-  observations  String?             @map("observaciones")
-  recordedById  String              @map("registrado_por")
-  recordedBy    User                @relation("ActivityPaymentRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
-  createdAt     DateTime            @default(now()) @map("creado_en") @db.Timestamptz(3)
+  id           String              @id @default(cuid())
+  activityId   String              @map("actividad_id")
+  memberId     String              @map("socio_id")
+  participant  ActivityParticipant @relation(fields: [activityId, memberId], references: [activityId, memberId], onDelete: Restrict)
+  amount       Decimal             @map("valor") @db.Decimal(14, 2)
+  paidAt       DateTime            @default(now()) @map("pagado_en") @db.Timestamptz(3)
+  observations String?             @map("observaciones")
+  recordedById String              @map("registrado_por")
+  recordedBy   User                @relation("ActivityPaymentRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  createdAt    DateTime            @default(now()) @map("creado_en") @db.Timestamptz(3)
 
   @@index([activityId, memberId, paidAt])
   @@map("pago_actividad_participante")
@@ -302,17 +304,17 @@ model ActivityProduct {
 }
 
 model ActivitySale {
-  id        String                @id @default(cuid())
-  activityId String               @map("actividad_id")
-  activity  Activity              @relation(fields: [activityId], references: [id], onDelete: Restrict)
-  memberId  String                @map("socio_id")
-  member    Member                @relation(fields: [memberId], references: [id], onDelete: Restrict)
-  product   String                @map("producto")
-  quantity  Int                   @map("cantidad")
-  unitCost  Decimal               @map("costo_unitario") @db.Decimal(14, 2)
-  unitPrice Decimal               @map("precio_unitario") @db.Decimal(14, 2)
-  payments  ActivitySalePayment[]
-  createdAt DateTime              @default(now()) @map("creado_en") @db.Timestamptz(3)
+  id         String                @id @default(cuid())
+  activityId String                @map("actividad_id")
+  activity   Activity              @relation(fields: [activityId], references: [id], onDelete: Restrict)
+  memberId   String                @map("socio_id")
+  member     Member                @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  product    String                @map("producto")
+  quantity   Int                   @map("cantidad")
+  unitCost   Decimal               @map("costo_unitario") @db.Decimal(14, 2)
+  unitPrice  Decimal               @map("precio_unitario") @db.Decimal(14, 2)
+  payments   ActivitySalePayment[]
+  createdAt  DateTime              @default(now()) @map("creado_en") @db.Timestamptz(3)
 
   @@index([activityId, memberId])
   @@map("venta_actividad")
@@ -436,22 +438,28 @@ model RaffleProgram {
 }
 
 model RaffleMonth {
-  id              String                      @id @default(cuid())
-  programId       String                      @map("programa_id")
-  program         RaffleProgram               @relation(fields: [programId], references: [id], onDelete: Restrict)
-  month           Int                         @map("mes")
-  drawAt          DateTime                    @map("fecha_sorteo") @db.Timestamptz(3)
-  monthlyAmount   Decimal                     @map("valor_por_socio") @db.Decimal(14, 2)
-  collectedAmount Decimal                     @default(0) @map("recaudado") @db.Decimal(14, 2)
-  winningNumber   String?                     @map("numero_ganador")
-  winnerMemberId  String?                     @map("ganador_id")
-  winner          Member?                     @relation("MonthlyRaffleWinner", fields: [winnerMemberId], references: [id], onDelete: Restrict)
-  prize           Decimal                     @default(0) @map("premio") @db.Decimal(14, 2)
-  adminCommission Decimal                     @default(0) @map("comision_administrativa") @db.Decimal(14, 2)
-  commissionPercent Decimal                   @default(3) @map("comision_pct") @db.Decimal(5, 2)
-  finalizedAt     DateTime?                   @map("finalizado_en") @db.Timestamptz(3)
-  entries         RaffleMemberPayment[]
-  distributions   RaffleProgramDistribution[]
+  id                 String                      @id @default(cuid())
+  programId          String                      @map("programa_id")
+  program            RaffleProgram               @relation(fields: [programId], references: [id], onDelete: Restrict)
+  month              Int                         @map("mes")
+  drawAt             DateTime                    @map("fecha_sorteo") @db.Timestamptz(3)
+  monthlyAmount      Decimal                     @map("valor_por_socio") @db.Decimal(14, 2)
+  collectedAmount    Decimal                     @default(0) @map("recaudado") @db.Decimal(14, 2)
+  winningNumber      String?                     @map("numero_ganador")
+  comparisonMethod   String?                     @map("metodo_comparacion")
+  selectionRule      String?                     @map("regla_seleccion")
+  matchCount         Int                         @default(0) @map("cantidad_coincidencias")
+  winnerCount        Int                         @default(0) @map("cantidad_ganadores")
+  correctionReason   String?                     @map("motivo_correccion")
+  correctionComments String?                     @map("comentarios_correccion")
+  winnerMemberId     String?                     @map("ganador_id")
+  winner             Member?                     @relation("MonthlyRaffleWinner", fields: [winnerMemberId], references: [id], onDelete: Restrict)
+  prize              Decimal                     @default(0) @map("premio") @db.Decimal(14, 2)
+  adminCommission    Decimal                     @default(0) @map("comision_administrativa") @db.Decimal(14, 2)
+  commissionPercent  Decimal                     @default(3) @map("comision_pct") @db.Decimal(5, 2)
+  finalizedAt        DateTime?                   @map("finalizado_en") @db.Timestamptz(3)
+  entries            RaffleMemberPayment[]
+  distributions      RaffleProgramDistribution[]
 
   @@unique([programId, month])
   @@index([drawAt])
@@ -530,6 +538,9 @@ model Liquidation {
   raffleFeesDiscounted Decimal  @default(0) @map("rifas_descontadas") @db.Decimal(14, 2)
   debtsDiscounted      Decimal  @map("deudas_descontadas") @db.Decimal(14, 2)
   finalAmount          Decimal  @map("valor_final") @db.Decimal(14, 2)
+  totalGain            Decimal? @map("ganancia_total") @db.Decimal(14, 2)
+  totalDiscountsApplied Decimal? @map("descuentos_totales_aplicados") @db.Decimal(14, 2)
+  totalPendingPayable  Decimal? @map("total_pendiente_por_pagar") @db.Decimal(14, 2)
   roleSnapshot         Role     @map("rol_al_cierre")
   commissionNote       String?  @map("nota_comision")
   createdAt            DateTime @default(now()) @map("creado_en") @db.Timestamptz(3)
@@ -539,42 +550,42 @@ model Liquidation {
 }
 
 model RulePeriod {
-  id              String                    @id @default(cuid())
-  vigenciaId      String                    @unique @map("vigencia_id")
-  vigencia        Vigencia                  @relation(fields: [vigenciaId], references: [id], onDelete: Restrict)
-  title           String                    @map("titulo") @db.VarChar(160)
-  description     String                    @map("descripcion")
-  content         String                    @default("") @map("contenido")
-  status          String                    @default("BORRADOR") @map("estado")
-  publishedAt     DateTime?                 @map("publicada_en") @db.Timestamptz(3)
-  createdById     String                    @map("creada_por")
-  createdBy       User                      @relation("RulePeriodCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  versions        RuleVersion[]
-  contacts        RuleConsultationContact[]
-  changes         RuleChangeLog[]
-  createdAt       DateTime                  @default(now()) @map("creado_en") @db.Timestamptz(3)
-  updatedAt       DateTime                  @updatedAt @map("actualizado_en") @db.Timestamptz(3)
+  id          String                    @id @default(cuid())
+  vigenciaId  String                    @unique @map("vigencia_id")
+  vigencia    Vigencia                  @relation(fields: [vigenciaId], references: [id], onDelete: Restrict)
+  title       String                    @map("titulo") @db.VarChar(160)
+  description String                    @map("descripcion")
+  content     String                    @default("") @map("contenido")
+  status      String                    @default("BORRADOR") @map("estado")
+  publishedAt DateTime?                 @map("publicada_en") @db.Timestamptz(3)
+  createdById String                    @map("creada_por")
+  createdBy   User                      @relation("RulePeriodCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  versions    RuleVersion[]
+  contacts    RuleConsultationContact[]
+  changes     RuleChangeLog[]
+  createdAt   DateTime                  @default(now()) @map("creado_en") @db.Timestamptz(3)
+  updatedAt   DateTime                  @updatedAt @map("actualizado_en") @db.Timestamptz(3)
 
   @@index([status, publishedAt])
   @@map("reglamento_vigencia")
 }
 
 model RuleVersion {
-  id             String     @id @default(cuid())
-  rulePeriodId   String     @map("reglamento_id")
-  rulePeriod     RulePeriod @relation(fields: [rulePeriodId], references: [id], onDelete: Cascade)
-  version        Int        @map("version")
-  title          String     @map("titulo")
-  description    String     @map("descripcion")
-  content        String     @default("") @map("contenido")
-  fileName       String     @map("nombre_archivo")
-  filePath       String?    @map("ruta_archivo")
-  fileSize       Int?       @map("tamano_archivo")
-  checksum       String     @map("huella_sha256")
-  uploadedById   String     @map("cargado_por")
-  uploadedBy     User       @relation("RuleVersionUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
-  publishedAt    DateTime?  @map("publicada_en") @db.Timestamptz(3)
-  createdAt      DateTime   @default(now()) @map("creado_en") @db.Timestamptz(3)
+  id           String     @id @default(cuid())
+  rulePeriodId String     @map("reglamento_id")
+  rulePeriod   RulePeriod @relation(fields: [rulePeriodId], references: [id], onDelete: Cascade)
+  version      Int        @map("version")
+  title        String     @map("titulo")
+  description  String     @map("descripcion")
+  content      String     @default("") @map("contenido")
+  fileName     String     @map("nombre_archivo")
+  filePath     String?    @map("ruta_archivo")
+  fileSize     Int?       @map("tamano_archivo")
+  checksum     String     @map("huella_sha256")
+  uploadedById String     @map("cargado_por")
+  uploadedBy   User       @relation("RuleVersionUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  publishedAt  DateTime?  @map("publicada_en") @db.Timestamptz(3)
+  createdAt    DateTime   @default(now()) @map("creado_en") @db.Timestamptz(3)
 
   @@unique([rulePeriodId, version])
   @@index([rulePeriodId, createdAt])
@@ -582,21 +593,21 @@ model RuleVersion {
 }
 
 model RuleConsultationContact {
-  id             String     @id @default(cuid())
-  rulePeriodId   String     @map("reglamento_id")
-  rulePeriod     RulePeriod @relation(fields: [rulePeriodId], references: [id], onDelete: Cascade)
-  userId         String     @map("usuario_id")
-  user           User       @relation(fields: [userId], references: [id], onDelete: Restrict)
-  contactType    String     @map("tipo_contacto")
-  jobTitle       String     @map("cargo") @db.VarChar(120)
-  phone          String     @map("telefono") @db.VarChar(40)
-  city           String     @map("ciudad") @db.VarChar(100)
-  department     String     @map("departamento") @db.VarChar(100)
-  hours          String     @map("horario") @db.VarChar(160)
-  observations   String?    @map("observaciones") @db.VarChar(2000)
-  active         Boolean    @default(true) @map("activo")
-  createdAt      DateTime   @default(now()) @map("creado_en") @db.Timestamptz(3)
-  updatedAt      DateTime   @updatedAt @map("actualizado_en") @db.Timestamptz(3)
+  id           String     @id @default(cuid())
+  rulePeriodId String     @map("reglamento_id")
+  rulePeriod   RulePeriod @relation(fields: [rulePeriodId], references: [id], onDelete: Cascade)
+  userId       String     @map("usuario_id")
+  user         User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  contactType  String     @map("tipo_contacto")
+  jobTitle     String     @map("cargo") @db.VarChar(120)
+  phone        String     @map("telefono") @db.VarChar(40)
+  city         String     @map("ciudad") @db.VarChar(100)
+  department   String     @map("departamento") @db.VarChar(100)
+  hours        String     @map("horario") @db.VarChar(160)
+  observations String?    @map("observaciones") @db.VarChar(2000)
+  active       Boolean    @default(true) @map("activo")
+  createdAt    DateTime   @default(now()) @map("creado_en") @db.Timestamptz(3)
+  updatedAt    DateTime   @updatedAt @map("actualizado_en") @db.Timestamptz(3)
 
   @@unique([rulePeriodId, userId])
   @@index([rulePeriodId, active])
@@ -604,15 +615,15 @@ model RuleConsultationContact {
 }
 
 model RuleChangeLog {
-  id            String     @id @default(cuid())
-  rulePeriodId  String     @map("reglamento_id")
-  rulePeriod    RulePeriod @relation(fields: [rulePeriodId], references: [id], onDelete: Cascade)
-  actorUserId   String?    @map("usuario_id")
-  actor         User?      @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
-  action        String     @map("accion")
-  summary       String     @map("resumen")
-  metadata      Json?      @map("datos")
-  createdAt     DateTime   @default(now()) @map("creado_en") @db.Timestamptz(3)
+  id           String     @id @default(cuid())
+  rulePeriodId String     @map("reglamento_id")
+  rulePeriod   RulePeriod @relation(fields: [rulePeriodId], references: [id], onDelete: Cascade)
+  actorUserId  String?    @map("usuario_id")
+  actor        User?      @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  action       String     @map("accion")
+  summary      String     @map("resumen")
+  metadata     Json?      @map("datos")
+  createdAt    DateTime   @default(now()) @map("creado_en") @db.Timestamptz(3)
 
   @@index([rulePeriodId, createdAt])
   @@map("historial_reglamento")

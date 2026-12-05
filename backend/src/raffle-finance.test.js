@@ -93,6 +93,18 @@ test("winning raffle gives 97 percent to the winner and splits 3 percent among a
     administrators: [{ id: "admin-1" }, { id: "admin-2" }]
   });
 
+  test("multiple raffle winners split the net prize evenly without changing the pool total", () => {
+    const result = calculateRaffleDistribution({
+      collectedAmount: 100,
+      winners: [{ id: "winner-1" }, { id: "winner-2" }, { id: "winner-3" }],
+      members: [],
+      administrators: [{ id: "admin" }]
+    });
+    assert.equal(result.prize, "97.00");
+    assert.deepEqual(result.distributions.filter(({ type }) => type === "GANADOR").map(({ amount }) => amount), ["32.34", "32.33", "32.33"]);
+    assert.equal(result.distributions.reduce((sum, item) => sum + Number(item.amount), 0), 100);
+  });
+
   test("monthly raffle commission uses the percentage configured for the vigencia", () => {
     const result = calculateRaffleDistribution({
       collectedAmount: 100,
