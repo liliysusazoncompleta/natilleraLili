@@ -14,6 +14,7 @@ export default function FilterBar({ filters, value, onChange, onClear }) {
           type={filter.type || "text"}
           value={value[filter.name] ?? ""}
           onChange={(event) => onChange(filter.name, event.target.value)}
+          disabled={filter.disabled}
           sx={{ minWidth: filter.width || (filter.type === "date" ? 180 : 220) }}
           InputLabelProps={filter.type === "date" ? { shrink: true } : undefined}
         >
