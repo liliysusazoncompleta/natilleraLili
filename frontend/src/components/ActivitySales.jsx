@@ -1,10 +1,16 @@
 import { useEffect, useState } from "react";
 import {
-  Alert, Autocomplete, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle,
+  Alert, Autocomplete, Box, Button, Card, CardContent, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle,
   Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography
 } from "@mui/material";
 import { api } from "../api";
 import { dateInputValue, formatDateValue } from "../localization";
+import {
+  activitySaleObservations,
+  activitySalePaymentStatus,
+  normalizeActivitySales,
+  summarizeActivitySales
+} from "../activity-sales-finance.mjs";
 
 const money = (value) => new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 }).format(Number(value));
 const name = (member) => [member?.firstName, member?.lastName].filter(Boolean).join(" ");
@@ -13,6 +19,8 @@ const emptyProduct = () => ({ name: "", unitCost: "", unitPrice: "0" });
 
 export default function ActivitySales({ activity, isAdmin, onClose, onChanged }) {
   const [sales, setSales] = useState([]);
+  const [summary, setSummary] = useState({ totalPurchases: 0, totalPending: 0, purchaseCount: 0 });
+  const [loadingSales, setLoadingSales] = useState(true);
   const [members, setMembers] = useState([]);
   const [products, setProducts] = useState([]);
   const [form, setForm] = useState(emptyForm);
@@ -30,6 +38,7 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
   const selectedProduct = products.find((product) => product.id === form.productId);
   const editingSale = sales.find((sale) => sale.id === editing);
   const activePaymentTarget = sales.find((sale) => sale.id === paymentTarget?.id) || paymentTarget;
+  const activePayments = Array.isArray(activePaymentTarget?.payments) ? activePaymentTarget.payments : [];
   const price = editingSale ? Number(editingSale.unitPrice) : Number(form.unitPrice || 0);
   const quantity = Number(form.quantity);
   const acquired = Number.isSafeInteger(quantity) && quantity > 0 ? quantity * price : 0;
@@ -58,9 +67,25 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
     setError("");
   }
 
+  async function retryLoadSales() {
+    setLoadingSales(true);
+    setError("");
+    try {
+      await loadSales();
+    } catch (err) {
+      setError(isAdmin
+        ? (err.response?.data?.error || "No fue posible cargar las ventas")
+        : "No fue posible cargar la información. Intente nuevamente o contacte al administrador.");
+    } finally {
+      setLoadingSales(false);
+    }
+  }
+
   async function loadSales() {
     const { data } = await api.get(`/actividades/${activity.id}/ventas`);
-    setSales(data.items);
+    const items = normalizeActivitySales(data.items);
+    setSales(items);
+    setSummary(summarizeActivitySales(items));
   }
 
   async function loadProducts() {
@@ -70,6 +95,8 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
 
   useEffect(() => {
     async function load() {
+      setLoadingSales(true);
+      setError("");
       try {
         await loadSales();
         if (isAdmin) {
@@ -86,7 +113,11 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
           setMembers(all);
         }
       } catch (err) {
-        setError(err.response?.data?.error || "No fue posible cargar las ventas");
+        setError(isAdmin
+          ? (err.response?.data?.error || "No fue posible cargar las ventas")
+          : "No fue posible cargar la información. Intente nuevamente o contacte al administrador.");
+      } finally {
+        setLoadingSales(false);
       }
     }
     load();
@@ -141,8 +172,9 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
   }
 
   async function removeSale(sale) {
-    const paymentWarning = sale.payments.length
-      ? ` También se eliminarán ${sale.payments.length} abono(s) registrados por ${money(sale.amountPaid)}.`
+    const payments = Array.isArray(sale.payments) ? sale.payments : [];
+    const paymentWarning = payments.length
+      ? ` También se eliminarán ${payments.length} abono(s) registrados por ${money(sale.amountPaid)}.`
       : "";
     if (!window.confirm(`¿Eliminar la venta de "${sale.product}" de ${name(sale.member)}?${paymentWarning} Esta acción no se puede deshacer.`)) return;
     setError("");
@@ -213,7 +245,21 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
     <Dialog open onClose={() => !saving && onClose()} fullWidth maxWidth="lg">
       <DialogTitle>Ventas: {activity.name}</DialogTitle>
       <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
-        {error && <Alert severity="error">{error}</Alert>}
+        {error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retryLoadSales}>Reintentar</Button>}>{error}</Alert>}
+        <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 2 }}>
+          <Card variant="outlined"><CardContent>
+            <Typography color="text.secondary" variant="body2">{isAdmin ? "Total vendido" : "Total Compras Realizadas"}</Typography>
+            <Typography variant="h6">{money(summary.totalPurchases)}</Typography>
+          </CardContent></Card>
+          <Card variant="outlined"><CardContent>
+            <Typography color="text.secondary" variant="body2">Total Pendiente por Pagar</Typography>
+            <Typography variant="h6">{money(summary.totalPending)}</Typography>
+          </CardContent></Card>
+          <Card variant="outlined"><CardContent>
+            <Typography color="text.secondary" variant="body2">{isAdmin ? "Cantidad de ventas" : "Cantidad de Compras"}</Typography>
+            <Typography variant="h6">{summary.purchaseCount}</Typography>
+          </CardContent></Card>
+        </Box>
         {isAdmin && activity.vigencia?.status === "ABIERTA" && (
           <Box component="form" onSubmit={saveSale} sx={{ display: "grid", gap: 2 }}>
             <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 2 }}>
@@ -275,32 +321,52 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
         {isAdmin && activity.vigencia?.status === "ABIERTA" && (
           <Button onClick={() => { setError(""); setCatalogOpen(true); }} sx={{ justifySelf: "start" }}>Administrar productos</Button>
         )}
-        <Typography variant="caption" color="text.secondary">Los ingresos y costos de estas ventas se suman automáticamente a los valores generales de la actividad. No los registre nuevamente en esos campos.</Typography>
+        {isAdmin && <Typography variant="caption" color="text.secondary">Los ingresos y costos de estas ventas se suman automáticamente a los valores generales de la actividad. No los registre nuevamente en esos campos.</Typography>}
         <Box sx={{ overflowX: "auto" }}>
           <Table size="small">
-            <TableHead><TableRow>{["Comprador", "Producto", "Cantidad", "Costo unitario", "Precio unitario", "Costo total", "Total vendido", "Abonado", "Saldo", "Acciones"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
+            <TableHead><TableRow>{(isAdmin
+              ? ["Comprador", "Producto", "Cantidad", "Costo unitario", "Precio unitario", "Costo total", "Total vendido", "Abonado", "Saldo", "Acciones"]
+              : ["Fecha de compra", "Producto o concepto", "Cantidad", "Valor unitario", "Valor total", "Estado", "Observaciones"]
+            ).map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
             <TableBody>
-              {sales.map((sale) => <TableRow key={sale.id}>
-                <TableCell>{name(sale.member)}</TableCell><TableCell>{sale.product}</TableCell><TableCell>{sale.quantity}</TableCell>
-                <TableCell>{money(sale.unitCost)}</TableCell><TableCell>{money(sale.unitPrice)}</TableCell><TableCell>{money(sale.totalCost)}</TableCell>
-                <TableCell>{money(sale.amountDue)}</TableCell><TableCell>{money(sale.amountPaid)}</TableCell><TableCell>{money(sale.balance)}</TableCell>
-                <TableCell>
-                  <Button size="small" onClick={() => { setPaymentTarget(sale); setPayment({ amount: "", observations: "" }); setEditingPayment(null); }}>Abonos ({sale.payments.length})</Button>
-                  {isAdmin && activity.vigencia?.status === "ABIERTA" && <Button size="small" onClick={() => editSale(sale)}>Editar</Button>}
-                  {isAdmin && activity.vigencia?.status === "ABIERTA" && <Button size="small" color="error" onClick={() => removeSale(sale)}>Eliminar</Button>}
-                </TableCell>
-              </TableRow>)}
-              {!sales.length && <TableRow><TableCell colSpan={10}>No hay ventas registradas.</TableCell></TableRow>}
+              {sales.map((sale) => {
+                const observations = activitySaleObservations(sale);
+                const paymentStatus = activitySalePaymentStatus(sale);
+                return <TableRow key={sale.id}>
+                  {isAdmin ? <>
+                    <TableCell>{name(sale.member)}</TableCell><TableCell>{sale.product}</TableCell><TableCell>{sale.quantity}</TableCell>
+                    <TableCell>{money(sale.unitCost)}</TableCell><TableCell>{money(sale.unitPrice)}</TableCell><TableCell>{money(sale.totalCost)}</TableCell>
+                    <TableCell>{money(sale.amountDue)}</TableCell><TableCell>{money(sale.amountPaid)}</TableCell><TableCell>{money(sale.balance)}</TableCell>
+                    <TableCell>
+                      <Button size="small" onClick={() => { setPaymentTarget(sale); setPayment({ amount: "", observations: "" }); setEditingPayment(null); }}>Abonos ({sale.payments?.length || 0})</Button>
+                      {activity.vigencia?.status === "ABIERTA" && <Button size="small" onClick={() => editSale(sale)}>Editar</Button>}
+                      {activity.vigencia?.status === "ABIERTA" && <Button size="small" color="error" onClick={() => removeSale(sale)}>Eliminar</Button>}
+                    </TableCell>
+                  </> : <>
+                    <TableCell>{sale.date ? formatDateValue(sale.date, { timeZone: "America/Bogota" }) : "—"}</TableCell>
+                    <TableCell>{sale.product}</TableCell>
+                    <TableCell>{sale.quantity}</TableCell>
+                    <TableCell>{money(sale.unitPrice)}</TableCell>
+                    <TableCell>{money(sale.amountDue)}</TableCell>
+                    <TableCell>{paymentStatus}</TableCell>
+                    <TableCell>{observations || "—"}</TableCell>
+                  </>}
+                </TableRow>;
+              })}
+              {loadingSales && <TableRow><TableCell colSpan={isAdmin ? 10 : 7} align="center"><CircularProgress size={24} /></TableCell></TableRow>}
+              {!loadingSales && !error && !sales.length && <TableRow><TableCell colSpan={isAdmin ? 10 : 7}>
+                {isAdmin ? "No hay ventas registradas." : "No existen compras registradas para este asociado."}
+              </TableCell></TableRow>}
             </TableBody>
           </Table>
         </Box>
         {paymentTarget && (
           <Box component="form" onSubmit={savePayment} sx={{ display: "grid", gap: 2 }}>
             <Typography variant="subtitle1">{editingPayment ? "Modificar abono" : "Abonos"}: {activePaymentTarget.product} — {name(activePaymentTarget.member)} (saldo {money(activePaymentTarget.balance)})</Typography>
-            {activePaymentTarget.payments.length ? (
+            {activePayments.length ? (
               <Table size="small">
                 <TableHead><TableRow><TableCell>Fecha</TableCell><TableCell>Valor</TableCell><TableCell>Observaciones</TableCell><TableCell>Registró</TableCell>{isAdmin && activity.vigencia?.status === "ABIERTA" && <TableCell>Acciones</TableCell>}</TableRow></TableHead>
-                <TableBody>{activePaymentTarget.payments.map((entry) => (
+                <TableBody>{activePayments.map((entry) => (
                   <TableRow key={entry.id}>
                     <TableCell>{formatDateValue(entry.paidAt, { timeZone: "America/Bogota" })}</TableCell>
                     <TableCell>{money(entry.amount)}</TableCell>

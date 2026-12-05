@@ -50,6 +50,8 @@ La liquidación y el cierre definitivo son transacciones separadas. El estado `L
 
 El servidor programa la acumulación diaria de intereses con `node-cron` dentro del proceso API. Esto requiere una única instancia API o un mecanismo distribuido de exclusión antes de escalar a varias réplicas; de otro modo cada instancia puede ejecutar la tarea.
 
+Las consultas de ventas por actividad restringen las compras de `SOCIO` al `memberId` derivado del usuario autenticado, tanto al autorizar la actividad como al consultar los registros. Las consultas exitosas, denegadas y fallidas del módulo se registran en auditoría.
+
 ## Configuración y seguridad
 
 - La configuración se entrega mediante variables de entorno; `backend/src/config.js` exige `DATABASE_URL`, `CORS_ORIGIN` y un `JWT_SECRET` de 32 caracteres o más en producción.
