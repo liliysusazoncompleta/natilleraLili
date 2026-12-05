@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Alert, Box, Button, Card, CardContent, Container, TextField, Typography } from "@mui/material";
-import AccountBalanceIcon from "@mui/icons-material/AccountBalance";
+import PiggyBankIcon from "../components/PiggyBankIcon";
 import { api, apiConfig } from "../api";
 import { useAuthStore } from "../store";
 
@@ -30,8 +30,8 @@ export default function Login() {
         <Card elevation={10}>
           <CardContent sx={{ p: 4 }}>
             <Box sx={{ textAlign: "center", mb: 3 }}>
-              <AccountBalanceIcon color="secondary" sx={{ fontSize: 52 }} />
-              <Typography variant="h5" fontWeight={800}>La Natillera de Lili</Typography>
+              <PiggyBankIcon sx={{ width: 72, height: 72, mb: 1 }} />
+              <Typography variant="h5" fontWeight={800}>Ahorro Navideño</Typography>
               <Typography color="text.secondary">Gestión financiera comunitaria</Typography>
             </Box>
             {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}

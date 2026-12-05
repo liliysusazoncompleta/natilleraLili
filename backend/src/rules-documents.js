@@ -18,7 +18,7 @@ export async function createRulesPdf({ title, description, content, year, publis
   const document = new PDFDocument({ size: "LETTER", margins: { top: 56, bottom: 56, left: 60, right: 60 }, info: {
     Title: `${title} ${year}`,
     Subject: "Reglamento anual",
-    Author: "La Natillera de Lili"
+    Author: "Ahorro Navideño"
   } });
   const chunks = [];
   const result = new Promise((resolve, reject) => {
@@ -74,7 +74,7 @@ export async function createRulesWord({ title, description, content, year, publi
   paragraphs.push(...documentLines(body).map((line) => new Paragraph({ text: line })));
 
   return Packer.toBuffer(new Document({
-    creator: "La Natillera de Lili",
+    creator: "Ahorro Navideño",
     title: `${title} ${year}`,
     subject: "Reglamento anual",
     sections: [{ properties: {}, children: paragraphs }]

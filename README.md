@@ -1,4 +1,4 @@
-# La Natillera de Lili
+# Ahorro Navideño
 
 Plataforma web empresarial para administrar socios, ahorros, préstamos, pagos, actividades, rifas, deudas, vigencias y liquidaciones anuales de una natillera comunitaria.
 
@@ -332,6 +332,7 @@ Para evitar reescribir la historia financiera, un pago solo se puede editar o an
 - Los registros de deudas manuales de versiones anteriores permanecen respaldados en la tabla `deuda`, pero ya no se usan en la consulta de cartera ni se convierten automáticamente en préstamos; conviértalos con revisión administrativa si todavía deben cobrarse.
 - El estado de la deuda es `PENDIENTE` mientras quede capital o interés por pagar y `CANCELADA` al quedar ambos en cero.
 - Los dashboards presentan capital prestado/recuperado/pendiente, intereses generados/recaudados/pendientes, préstamos activos/finalizados y ganancias distribuibles. Solo los intereses efectivamente cobrados cuentan como ganancia del préstamo; el capital recuperado no es utilidad.
+- **Resumen financiero:** la tarjeta de deudas suma capital e intereses de préstamos, pendientes de actividades y ventas, y cuotas de rifa pendientes. El administrador visualiza el total global por vigencia y el socio visualiza únicamente su totalidad.
 - En **Liquidaciones**, el administrador selecciona una vigencia y calcula una vista previa por socio antes de confirmar el cierre irreversible. Se muestran ahorros, ganancias por concepto, comisiones, descuentos, saldos pendientes y valor final. La vista previa actualiza los intereses causados, pero no aplica descuentos ni cierra la vigencia; si cambian los datos, debe calcularse nuevamente.
 - Las ganancias de actividades se mantienen asignadas a sus participantes; los intereses cobrados, incluso los descontados al liquidar, se distribuyen según el ahorro. El 3 % anual para los socios administradores se descuenta de esas ganancias antes de repartirlas. Los premios, repartos sin ganador y comisiones de los sorteos mensuales cerrados se suman a sus destinatarios por los importes ya registrados, sin repetir la comisión del 3 % mensual.
 - Las cuotas de rifa impagas se descuentan primero de las ganancias y después del ahorro; con el saldo restante se cubren préstamos e intereses. Los saldos de actividades y ventas se muestran, pero no se descuentan automáticamente. Lo que no alcance a cubrirse permanece pendiente.
