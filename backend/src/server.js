@@ -142,7 +142,7 @@ async function applyFieldPermissions(role, module, items) {
   const permissions = await prisma.roleFieldPermission.findMany({ where: { role, module } });
   const configured = new Map(permissions.map((permission) => [permission.field, permission.visible]));
   const safeDefaults = {
-    dashboard: ["totalAhorrado", "totalPrestado", "carteraPendiente", "deudasPendientes", "numeroRifa", "gananciasPropias", "valorProyectadoLiquidacion", "rifasPendientes"],
+    dashboard: ["totalAhorrado", "totalPrestado", "carteraPendiente", "deudasPendientes", "capitalRecuperado", "interesesPendientes", "interesesGenerados", "interesesRecaudados", "prestamosActivos", "prestamosFinalizados", "prestamosCancelados", "prestamosConDeuda", "totalCarteraPrestamos", "totalRecaudadoPrestamos", "sociosConDeudaVigente", "deudasPorConcepto", "numeroRifa", "gananciasPropias", "valorProyectadoLiquidacion", "rifasPendientes"],
     socios: ["id", "firstName", "lastName", "raffleNumber", "status"],
     ahorros: ["id", "date", "amount", "observation"],
     prestamos: ["id", "borrowerName", "type", "principal", "balance", "rate", "status", "date", "pendingInterest", "generatedInterest"],
@@ -1502,6 +1502,7 @@ app.patch("/api/prestamos/:id", requirePermission("prestamos", "editar"), requir
 
 app.get("/api/prestamos/resumen", requirePermission("prestamos", "consultar"), async (req, res, next) => {
   try {
+    res.set("Cache-Control", "private, no-store");
     await accrueLoanInterest();
     const loanWhere = { deletedAt: null, ...(req.query.vigenciaId ? { vigenciaId: req.query.vigenciaId } : {}) };
     if (req.user.role === "SOCIO") {
@@ -1510,7 +1511,7 @@ app.get("/api/prestamos/resumen", requirePermission("prestamos", "consultar"), a
     }
     const [loans, payments, memberCount] = await Promise.all([
       prisma.loan.findMany({ where: loanWhere, select: { memberId: true, principal: true, balance: true, pendingInterest: true, generatedInterest: true, status: true } }),
-      prisma.loanPayment.findMany({ where: { loan: loanWhere, annulledAt: null }, select: { principal: true, interest: true } }),
+      prisma.loanPayment.findMany({ where: { loan: loanWhere, annulledAt: null }, select: { amount: true, principal: true, interest: true } }),
       req.user.role === "SOCIO"
         ? Promise.resolve(1)
         : prisma.member.count({ where: { status: "ACTIVO", ...(req.query.vigenciaId ? { vigenciaId: req.query.vigenciaId } : {}) } })
@@ -1527,8 +1528,11 @@ app.get("/api/prestamos/resumen", requirePermission("prestamos", "consultar"), a
       interesesGenerados: loans.reduce((sum, loan) => sum + Number(loan.generatedInterest), 0),
       interesesPendientes: loans.reduce((sum, loan) => sum + Number(loan.pendingInterest), 0),
       interesesRecaudados: payments.reduce((sum, payment) => sum + Number(payment.interest), 0),
+      carteraTotal: loans.reduce((sum, loan) => sum + Number(loan.balance) + Number(loan.pendingInterest), 0),
+      totalRecaudado: payments.reduce((sum, payment) => sum + Number(payment.amount), 0),
       prestamosActivos: loans.filter((loan) => loan.status === "ACTIVO").length,
       prestamosFinalizados: loans.filter((loan) => ["FINALIZADO", "PAGADO"].includes(loan.status)).length,
+      prestamosCancelados: loans.filter((loan) => Number(loan.balance) === 0 && Number(loan.pendingInterest) === 0).length,
       prestamosConDeuda: loans.filter((loan) => Number(loan.balance) > 0 || Number(loan.pendingInterest) > 0).length,
       sociosConDeuda: membersWithDebt,
       sociosAlDia: Math.max(0, memberCount - membersWithDebt)
@@ -3191,6 +3195,7 @@ app.get("/api/deudas", requirePermission("deudas", "consultar"), async (req, res
 
 app.get("/api/deudas/pendientes", requirePermission("deudas", "consultar"), async (req, res, next) => {
   try {
+    res.set("Cache-Control", "private, no-store");
     await accrueLoanInterest();
     if (req.user.role === "SOCIO" && !req.memberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
     const memberFilter = req.user.role === "SOCIO" ? req.memberId : req.query.memberId;
@@ -3228,7 +3233,7 @@ app.get("/api/deudas/pendientes", requirePermission("deudas", "consultar"), asyn
       }),
       prisma.raffleMemberPayment.findMany({
         where: {
-          paidAt: null, member: memberWhere,
+          paidAt: null, annulledAt: null, member: memberWhere,
           raffleMonth: { program: vigenciaId ? { vigenciaId } : {} }
         },
         include: { member: true, raffleMonth: { select: { month: true, drawAt: true } } },
@@ -3440,7 +3445,7 @@ app.get("/api/usuarios/:id/accesos", requirePermission("usuarios", "consultar"),
 });
 
 const roleFields = {
-  dashboard: ["totalAhorrado", "totalPrestado", "carteraPendiente", "deudasPendientes", "sociosActivos", "gananciasActividades", "gananciasPrestamos", "gananciasRifas", "comisionAdministrativa", "valorTotalEntregar", "numeroRifa", "gananciasPropias", "valorProyectadoLiquidacion", "rifasPendientes"],
+  dashboard: ["totalAhorrado", "totalPrestado", "carteraPendiente", "deudasPendientes", "capitalRecuperado", "interesesPendientes", "interesesGenerados", "interesesRecaudados", "prestamosActivos", "prestamosFinalizados", "prestamosCancelados", "prestamosConDeuda", "totalCarteraPrestamos", "totalRecaudadoPrestamos", "sociosConDeudaVigente", "deudasPorConcepto", "sociosActivos", "gananciasActividades", "gananciasPrestamos", "gananciasRifas", "comisionAdministrativa", "valorTotalEntregar", "numeroRifa", "gananciasPropias", "valorProyectadoLiquidacion", "rifasPendientes"],
   socios: ["document", "phone", "address", "email", "raffleNumber", "status", "role"],
   ahorros: ["date", "amount", "observation"],
   prestamos: ["borrowerName", "type", "principal", "balance", "rate", "status", "date"],
@@ -3688,20 +3693,16 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
 
 app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res, next) => {
   try {
+    res.set("Cache-Control", "private, no-store");
     const vigenciaId = req.query.vigenciaId;
     if (req.user.role === "SOCIO") {
       if (!req.memberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
       const savingWhere = { memberId: req.memberId, deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) };
       await accrueLoanInterest();
-      const [savings, loans, liquidation, member, sales] = await Promise.all([
+      const [savings, liquidation, member] = await Promise.all([
         prisma.saving.aggregate({ where: savingWhere, _sum: { amount: true } }),
-        prisma.loan.aggregate({ where: { memberId: req.memberId, deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) }, _sum: { principal: true, balance: true, pendingInterest: true } }),
         prisma.liquidation.findFirst({ where: { memberId: req.memberId, ...(vigenciaId ? { vigenciaId } : {}) }, orderBy: { createdAt: "desc" } }),
-        prisma.member.findUnique({ where: { id: req.memberId }, select: { raffleNumber: true, vigenciaId: true } }),
-        prisma.activitySale.findMany({
-          where: { memberId: req.memberId, activity: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } },
-          include: { payments: { select: { amount: true } } }
-        })
+        prisma.member.findUnique({ where: { id: req.memberId }, select: { raffleNumber: true, vigenciaId: true } })
       ]);
       const raffleVigenciaId = vigenciaId || member?.vigenciaId;
       const raffleEntries = raffleVigenciaId
@@ -3727,12 +3728,8 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
       const personalDashboard = {
         scope: "SOCIO",
         totalAhorrado: savings._sum.amount || 0,
-        totalPrestado: loans._sum.principal || 0,
-        carteraPendiente: loans._sum.balance || 0,
-        deudasPendientes: roundMoney(Number(loans._sum.balance || 0) + Number(loans._sum.pendingInterest || 0)
-          + sales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0)
-          + raffleEntries.reduce((sum, entry) => entry.annulledAt ? sum : sum + Math.max(0, Number(entry.amount) - Number(entry.discountedAmount || 0)), 0)),
-        numeroRifa: member?.raffleNumber || null,
+          ...Object.fromEntries(["totalPrestado", "carteraPendiente", "capitalRecuperado", "interesesGenerados", "interesesRecaudados", "interesesPendientes", "prestamosActivos", "prestamosFinalizados", "prestamosCancelados", "prestamosConDeuda", "totalCarteraPrestamos", "totalRecaudadoPrestamos", "sociosConDeudaVigente", "deudasPendientes", "deudasPorConcepto"].map((field) => [field, null])),
+          numeroRifa: member?.raffleNumber || null,
         gananciasPropias: liquidation ? roundMoney(Number(liquidation.activityGain) + Number(liquidation.loanGain) + Number(liquidation.raffleGain)) : null,
         valorProyectadoLiquidacion: liquidation?.finalAmount ?? null,
         rifasPendientes: raffleEntries.map((entry) => ({
@@ -3760,25 +3757,13 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
     const memberWhere = vigenciaId ? { vigenciaId, status: "ACTIVO" } : { status: "ACTIVO" };
     const [savings, loans, activeMembers] = await Promise.all([
       prisma.saving.aggregate({ where: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) }, _sum: { amount: true } }),
-      prisma.loan.aggregate({ where: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) }, _sum: { principal: true, balance: true, pendingInterest: true, generatedInterest: true } }),
+      prisma.loan.aggregate({ where: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) }, _sum: { generatedInterest: true } }),
       prisma.member.count({ where: memberWhere })
     ]);
-    const [paidCapital, collectedInterest, activeLoans, completedLoans, activities, activitySales, raffleFees, monthlyRaffleGains, legacyRaffleGains, legacyWinnerPrizes, closedAmounts] = await Promise.all([
-      prisma.loanPayment.aggregate({ where: { annulledAt: null, loan: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } }, _sum: { principal: true } }),
-      prisma.loanPayment.aggregate({ where: { annulledAt: null, loan: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } }, _sum: { interest: true } }),
-      prisma.loan.count({ where: { ... (vigenciaId ? { vigenciaId } : {}), deletedAt: null, status: "ACTIVO" } }),
-      prisma.loan.count({ where: { ... (vigenciaId ? { vigenciaId } : {}), deletedAt: null, status: { in: ["FINALIZADO", "PAGADO"] } } }),
+    const [activities, monthlyRaffleGains, legacyRaffleGains, legacyWinnerPrizes, closedAmounts] = await Promise.all([
       prisma.activity.findMany({
         where: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) },
         include: { sales: true }
-      }),
-      prisma.activitySale.findMany({
-        where: { activity: { deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) } },
-        include: { payments: { select: { amount: true } } }
-      }),
-      prisma.raffleMemberPayment.findMany({
-        where: { paidAt: null, annulledAt: null, raffleMonth: vigenciaId ? { program: { vigenciaId } } : {} },
-        select: { amount: true, discountedAmount: true }
       }),
       prisma.raffleProgramDistribution.aggregate({
         where: { type: { in: ["SOCIO", "GANADOR"] }, raffleMonth: { finalizedAt: { not: null }, program: { ...(vigenciaId ? { vigenciaId } : {}), vigencia: { deletedAt: null } } } },
@@ -3796,17 +3781,7 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
     ]);
     const adminDashboard = {
       totalAhorrado: savings._sum.amount || 0,
-      totalPrestado: loans._sum.principal || 0,
-      carteraPendiente: loans._sum.balance || 0,
-      deudasPendientes: roundMoney(Number(loans._sum.balance || 0) + Number(loans._sum.pendingInterest || 0)
-        + activitySales.reduce((sum, sale) => sum + saleWithBalance(sale).balance, 0)
-        + raffleFees.reduce((sum, fee) => sum + Math.max(0, Number(fee.amount) - Number(fee.discountedAmount || 0)), 0)),
-      capitalRecuperado: paidCapital._sum.principal || 0,
-      interesesPendientes: loans._sum.pendingInterest || 0,
-      interesesRecaudados: collectedInterest._sum.interest || 0,
-      interesesGenerados: loans._sum.generatedInterest || 0,
-      prestamosActivos: activeLoans,
-      prestamosFinalizados: completedLoans,
+      ...Object.fromEntries(["totalPrestado", "carteraPendiente", "capitalRecuperado", "interesesGenerados", "interesesRecaudados", "interesesPendientes", "prestamosActivos", "prestamosFinalizados", "prestamosCancelados", "prestamosConDeuda", "totalCarteraPrestamos", "totalRecaudadoPrestamos", "sociosConDeudaVigente", "deudasPendientes", "deudasPorConcepto"].map((field) => [field, null])),
       sociosActivos: activeMembers,
       gananciasActividades: roundMoney(activities.reduce((sum, activity) => sum + calculateActivityProfit(activity, activity.sales), 0)),
       gananciasPrestamos: loans._sum.generatedInterest || 0,

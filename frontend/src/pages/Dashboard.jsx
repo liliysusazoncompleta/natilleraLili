@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Grid, Card, CardContent, Typography, Box, CircularProgress, Alert } from "@mui/material";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 import { api } from "../api";
 import { useAuthStore } from "../store";
 import { formatDateValue } from "../localization";
 import FilterBar from "../components/FilterBar";
+import { dashboardWithOfficialDebtTotals } from "../dashboard-finance.mjs";
 
 const colors = ["#12372A", "#D4A72C", "#5F8D4E", "#C84C3C", "#4D77FF"];
 const monthNames = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
@@ -30,9 +31,48 @@ export default function Dashboard() {
   const user = useAuthStore((state) => state.user);
   const [vigencias, setVigencias] = useState([]);
   const [vigenciaId, setVigenciaId] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const hasLoaded = useRef(false);
 
   useEffect(() => {
-    api.get("/dashboard", { params: vigenciaId ? { vigenciaId } : {} }).then(({ data }) => setData(data)).catch((err) => setError(err.response?.data?.error || "No fue posible cargar el dashboard"));
+    let active = true;
+    let requestId = 0;
+    const params = vigenciaId ? { vigenciaId } : {};
+    async function refresh() {
+      const currentRequest = ++requestId;
+      setRefreshing(true);
+      setError("");
+      try {
+        const debtsResponse = await api.get("/deudas/pendientes", { params });
+        const loansResponse = await api.get("/prestamos/resumen", { params });
+        const dashboardResponse = await api.get("/dashboard", { params });
+        if (!active || currentRequest !== requestId) return;
+        const mergedDashboard = dashboardWithOfficialDebtTotals(
+          dashboardResponse.data,
+          debtsResponse.data,
+          loansResponse.data
+        );
+        setData(mergedDashboard);
+        hasLoaded.current = true;
+      } catch (err) {
+        if (active && currentRequest === requestId) setError(err.response?.data?.error || "No fue posible cargar el dashboard");
+      } finally {
+        if (active && currentRequest === requestId) setRefreshing(false);
+      }
+    }
+
+    refresh();
+    const interval = window.setInterval(refresh, 30_000);
+    const onFocus = () => refresh();
+    const onDataChanged = () => refresh();
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("natillera:data-changed", onDataChanged);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("natillera:data-changed", onDataChanged);
+    };
   }, [vigenciaId]);
 
   useEffect(() => {
@@ -41,7 +81,7 @@ export default function Dashboard() {
     }
   }, [user?.role]);
 
-  if (error) return <Alert severity="error">{error}</Alert>;
+  if (error && !data) return <Alert severity="error">{error}</Alert>;
   if (!data) return <Box sx={{ display: "grid", placeItems: "center", minHeight: 300 }}><CircularProgress /></Box>;
 
   const savings = [
@@ -58,6 +98,8 @@ export default function Dashboard() {
   return (
     <Box>
       <Typography variant="h4" sx={{ mb: 3 }}>{user?.role === "SOCIO" ? "Mi resumen financiero" : "Resumen ejecutivo"}</Typography>
+      {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+      {refreshing && hasLoaded.current && <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>Actualizando cifras financieras…</Typography>}
       <FilterBar
         filters={[{ name: "vigenciaId", label: "Vigencia", options: vigencias.map((vigencia) => ({ value: vigencia.id, label: String(vigencia.year) })) }]}
         value={{ vigenciaId }}
@@ -70,6 +112,7 @@ export default function Dashboard() {
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Mi ahorro acumulado" value={data.totalAhorrado} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Mis préstamos y avales" value={data.totalPrestado} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Capital pendiente" value={data.carteraPendiente} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Cartera total de préstamos" value={data.totalCarteraPrestamos} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Mis deudas" value={data.deudasPendientes} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Número de rifa" value={data.numeroRifa || "-"} currency={false} /></Grid>
             {Object.hasOwn(data, "gananciasPropias") && (
@@ -83,12 +126,17 @@ export default function Dashboard() {
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Total prestado" value={data.totalPrestado} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Cartera pendiente" value={data.carteraPendiente} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Capital recuperado" value={data.capitalRecuperado} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Total recuperado en préstamos" value={data.totalRecaudadoPrestamos} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Cartera total de préstamos" value={data.totalCarteraPrestamos} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Intereses generados" value={data.interesesGenerados} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Intereses recaudados" value={data.interesesRecaudados} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Intereses pendientes" value={data.interesesPendientes} /></Grid>
-            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Deudas pendientes" value={data.deudasPendientes} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Total adeudado a la natillera" value={data.deudasPendientes} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Saldo pendiente de recaudo" value={data.deudasPendientes} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Préstamos activos" value={data.prestamosActivos} currency={false} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Préstamos finalizados" value={data.prestamosFinalizados} currency={false} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Créditos cancelados" value={data.prestamosCancelados} currency={false} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Socios con deuda vigente" value={data.sociosConDeudaVigente} currency={false} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Socios activos" value={data.sociosActivos} currency={false} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Ganancia neta actividades" value={data.gananciasActividades} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Intereses generados por préstamos" value={data.gananciasPrestamos} /></Grid>
@@ -107,6 +155,21 @@ export default function Dashboard() {
           </>
         )}
       </Grid>
+      {data.deudasPorConcepto && (
+        <Box sx={{ mt: 3 }}>
+          <Typography variant="h6" sx={{ mb: 1 }}>Deudas pendientes por concepto</Typography>
+          <Grid container spacing={2}>
+            {[
+              ["Actividades", data.deudasPorConcepto.activities],
+              ["Ventas", data.deudasPorConcepto.sales],
+              ["Rifas", data.deudasPorConcepto.raffles],
+              ["Préstamos", data.deudasPorConcepto.loans]
+            ].map(([label, amount]) => (
+              <Grid key={label} size={{ xs: 12, sm: 6, md: 3 }}><Kpi label={`${label} pendientes`} value={amount} /></Grid>
+            ))}
+          </Grid>
+        </Box>
+      )}
       {user?.role === "SOCIO" && Object.hasOwn(data, "rifasPendientes") && (
         <Box sx={{ mt: 3 }}>
           <Typography variant="h6" sx={{ mb: 1 }}>Mis rifas de la vigencia</Typography>
