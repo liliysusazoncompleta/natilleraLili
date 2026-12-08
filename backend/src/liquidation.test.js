@@ -4,6 +4,7 @@ import {
   assertSettlementMatches,
   calculateSettlement,
   loadSettlement,
+  recalculateActivityParticipantGains,
   reopenSettlement,
   saveProvisionalSettlement,
   saveSettlement
@@ -307,6 +308,43 @@ test("reparte intereses por partes iguales entre todos los socios sin exigir aho
   assert.deepEqual(result.blockers, []);
 });
 
+test("liquidación recalcula ganancias de actividades con las ventas actuales", () => {
+  const data = base();
+  data.savings = [{ memberId: "a", amount: "100.00" }, { memberId: "b", amount: "300.00" }];
+  data.activities = recalculateActivityParticipantGains(data.members, data.savings, [{
+    id: "activity-1", name: "Actividad", income: "100.00", costs: "20.00", participantCost: "0.00",
+    sales: [{ id: "sale-1", memberId: "b", quantity: 2, unitCost: "5.00", unitPrice: "15.00", payments: [] }],
+    participants: [
+      { memberId: "a", gain: "0.00", payments: [] },
+      { memberId: "b", gain: "0.00", payments: [] }
+    ]
+  }]);
+  const result = calculateSettlement({
+    ...data,
+    rates: { activityCommissionPercent: 0, loanCommissionPercent: 0, raffleCommissionPercent: 0 }
+  });
+
+  assert.equal(result.items[0].activityGain, "25.00");
+  assert.equal(result.items[1].activityGain, "75.00");
+  assert.equal(result.totalProfit, "100.00");
+  assert.deepEqual(result.blockers, []);
+});
+
+test("bloquea utilidad de actividad sin participantes activos en lugar de omitirla", () => {
+  const data = base();
+  data.members = [member("a")];
+  data.savings = [{ memberId: "a", amount: "100.00" }];
+  data.activities = recalculateActivityParticipantGains(data.members, data.savings, [{
+    id: "activity-1", name: "Actividad", income: "100.00", costs: "20.00", participantCost: "0.00",
+    sales: [{ id: "sale-1", memberId: "a", quantity: 2, unitCost: "5.00", unitPrice: "15.00", payments: [] }],
+    participants: []
+  }]);
+  const result = calculateSettlement(data);
+
+  assert.equal(result.totalProfit, "0.00");
+  assert.match(result.blockers.join(" "), /sin ganancias asignadas a socios activos/);
+});
+
 test("no aplica conserva valores de actividades y el reparto base de préstamos", () => {
   const data = base();
   data.savings = [{ memberId: "a", amount: "100.00" }, { memberId: "b", amount: "300.00" }];
@@ -431,6 +469,58 @@ test("la vista previa detecta cambios y advierte sorteos abiertos sin bloquearlo
   assert.notEqual(before.fingerprint, after.fingerprint);
   assert.equal(before.notices.length, 1);
   assert.equal(before.blockers.length, 0);
+});
+
+test("loadSettlement reconcilia ganancias de actividades con ventas actuales", async () => {
+  const data = base();
+  data.savings = [{ memberId: "a", amount: "100.00" }, { memberId: "b", amount: "300.00" }];
+  data.activities = [{
+    id: "activity-1", name: "Actividad", income: "100.00", costs: "20.00", participantCost: "0.00",
+    participants: [
+      { memberId: "a", gain: "0.00", payments: [] },
+      { memberId: "b", gain: "0.00", payments: [] }
+    ],
+    sales: [{ id: "sale-1", memberId: "b", quantity: 2, unitCost: "5.00", unitPrice: "15.00", payments: [] }]
+  }];
+  const tx = {
+    vigencia: { findFirst: async () => ({
+      id: "v", year: 2026, status: "ABIERTA", startDate: new Date("2026-01-01"),
+      lastPaymentDate: new Date("2026-12-31"), collectionFrequencyDays: 15,
+      activityCommissionPercent: 0, loanCommissionPercent: 0, raffleCommissionPercent: 0
+    }) },
+    member: { findMany: async () => data.members },
+    saving: { findMany: async () => data.savings },
+    activity: { findMany: async () => data.activities },
+    loanPayment: { findMany: async () => [] },
+    loan: { findMany: async () => [] },
+    debt: { findMany: async () => [] },
+    raffleMemberPayment: { findMany: async () => [] },
+    raffleProgramDistribution: { findMany: async () => [] },
+    raffleMonth: { findMany: async () => [], count: async () => 0 },
+    raffle: { findMany: async () => [] },
+    liquidation: { count: async () => 0 }
+  };
+
+  const result = await loadSettlement(tx, "v");
+  assert.equal(result.items[0].activityGain, "25.00");
+  assert.equal(result.items[1].activityGain, "75.00");
+  assert.equal(result.totalProfit, "100.00");
+  assert.deepEqual(result.blockers, []);
+});
+
+test("bloquea actividad rentable sin participantes y conserva la diferencia visible", () => {
+  const result = calculateSettlement({
+    ...base(),
+    members: [member("a")],
+    savings: [{ memberId: "a", amount: "100.00" }],
+    activities: recalculateActivityParticipantGains([member("a")], [{ memberId: "a", amount: "100.00" }], [{
+      id: "activity-1", name: "Actividad", income: "100.00", costs: "20.00", participants: [],
+      sales: [{ id: "sale-1", memberId: "a", quantity: 2, unitCost: "5.00", unitPrice: "15.00", payments: [] }]
+    }])
+  });
+
+  assert.equal(result.totalProfit, "0.00");
+  assert.match(result.blockers.join(" "), /tiene ganancias por 100\.00 sin ganancias asignadas/);
 });
 
 test("guarda una liquidación pendiente sin aplicar pagos ni cerrar la vigencia", async () => {

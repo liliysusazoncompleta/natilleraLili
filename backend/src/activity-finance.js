@@ -47,6 +47,17 @@ export function calculateActivityGains({ income, costs, participants }) {
   }));
 }
 
+export function calculateActivityParticipantGains(activity, participants, savingsByMember) {
+  const totals = calculateActivityTotals(activity, activity.sales || []);
+  return calculateActivityGains({
+    ...totals,
+    participants: participants.map(({ memberId }) => ({
+      id: memberId,
+      savings: savingsByMember.get(memberId) || 0
+    }))
+  });
+}
+
 export function calculateParticipantBalance(amountDue, payments) {
   const dueCents = toCents(amountDue);
   const paidCents = payments.reduce((total, amount) => total + toCents(amount), 0);
@@ -135,6 +146,29 @@ export function calculateActivityTotals(activity, sales) {
 }
 
 export function calculateActivityProfit(activity, sales) {
+  return summarizeActivityFinancials(activity, sales).gain;
+}
+
+export function summarizeActivityFinancials(activity, sales = []) {
+  const directIncome = toCents(activity.income);
+  const directCosts = toCents(activity.costs);
+  let salesIncome = 0;
+  let salesCosts = 0;
+  for (const sale of sales) {
+    const totals = calculateSaleTotals(sale);
+    salesIncome += toCents(totals.price);
+    salesCosts += toCents(totals.cost);
+  }
   const totals = calculateActivityTotals(activity, sales);
-  return fromCents(Math.max(0, toCents(totals.income) - toCents(totals.costs)));
+  const totalIncome = toCents(totals.income);
+  const totalCosts = toCents(totals.costs);
+  return {
+    directIncome: fromCents(directIncome),
+    salesIncome: fromCents(salesIncome),
+    totalIncome: fromCents(totalIncome),
+    directCosts: fromCents(directCosts),
+    salesCosts: fromCents(salesCosts),
+    totalCosts: fromCents(totalCosts),
+    gain: fromCents(Math.max(0, totalIncome - totalCosts))
+  };
 }
