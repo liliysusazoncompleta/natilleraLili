@@ -1,5 +1,7 @@
 export const distributionMethods = Object.freeze([
   "PROPORTIONAL_SAVINGS",
+  "EQUAL_PARTS",
+  "NO_DISTRIBUTION",
   "AVERAGE_MONTHLY_BALANCE",
   "MIXED",
   "PERMANENCE_POINTS",
@@ -11,7 +13,7 @@ export const distributionMethods = Object.freeze([
 export const defaultLiquidationConfig = Object.freeze({
   version: 1,
   concepts: {
-    savings: { method: "PROPORTIONAL_SAVINGS" },
+    savings: { method: "NO_DISTRIBUTION" },
     loans: { method: "PROPORTIONAL_SAVINGS" },
     raffles: { method: "RECORDED_DISTRIBUTIONS" },
     activities: { method: "PROPORTIONAL_SAVINGS" }
@@ -255,6 +257,8 @@ export function calculateConceptShares(total, config, metrics, eligibleIndices) 
     return empty();
   }
   if (config.method === "RECORDED_DISTRIBUTIONS") throw new RangeError("Las distribuciones de rifas ya cerradas no se recalculan");
+  if (config.method === "NO_DISTRIBUTION") return empty();
+  if (config.method === "EQUAL_PARTS") return allocate(total, Array(memberCount).fill(1), eligibleIndices, memberCount);
 
   const savings = metrics.savings;
   if (config.method === "PROPORTIONAL_SAVINGS") return allocate(total, savings, eligibleIndices, memberCount);

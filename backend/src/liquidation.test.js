@@ -22,6 +22,7 @@ const base = () => ({
 });
 
 test("valida métodos configurables y porcentajes exactos por concepto", () => {
+  assert.equal(normalizeLiquidationConfig().concepts.savings.method, "NO_DISTRIBUTION");
   const config = normalizeLiquidationConfig({
     concepts: {
       savings: { method: "MIXED", solidarityPercent: 40, proportionalPercent: 60 },
@@ -42,6 +43,21 @@ test("valida métodos configurables y porcentajes exactos por concepto", () => {
   assert.throws(() => normalizeLiquidationConfig({
     concepts: { activities: { method: "PERMANENCE_POINTS", weights: { seniority: 40, contributions: 40, participation: 10 } } }
   }), /exactamente 100/);
+});
+
+test("ofrece partes iguales y no aplica sin recalcular ganancias ya asignadas", () => {
+  const config = normalizeLiquidationConfig({ concepts: {
+    savings: { method: "NO_DISTRIBUTION" },
+    loans: { method: "EQUAL_PARTS" },
+    raffles: { method: "RECORDED_DISTRIBUTIONS" },
+    activities: { method: "NO_DISTRIBUTION" }
+  } });
+  const metrics = { savings: [1, 3], averageMonthlyBalance: [0, 0], timeWeightedSavings: [0n, 0n] };
+
+  assert.equal(config.concepts.savings.method, "NO_DISTRIBUTION");
+  assert.equal(config.concepts.raffles.method, "RECORDED_DISTRIBUTIONS");
+  assert.deepEqual(calculateConceptShares(10_001, config.concepts.loans, metrics, [0, 1]), [5_001, 5_000]);
+  assert.deepEqual(calculateConceptShares(10_000, config.concepts.activities, metrics, [0, 1]), [0, 0]);
 });
 
 test("distribuye partes mixtas sin perder centavos y según socios elegibles", () => {
@@ -272,6 +288,49 @@ test("aplica la configuración mixta a las ganancias netas de préstamos", () =>
 
   assert.equal(result.items[0].loanGain, "35.00");
   assert.equal(result.items[1].loanGain, "65.00");
+});
+
+test("reparte intereses por partes iguales entre todos los socios sin exigir ahorros", () => {
+  const data = base();
+  data.savings = [];
+  data.payments = [{ interest: "100.00" }];
+  const result = calculateSettlement({
+    ...data,
+    rates: { activityCommissionPercent: 0, loanCommissionPercent: 0, raffleCommissionPercent: 0 },
+    distributionConfig: normalizeLiquidationConfig({
+      concepts: { loans: { method: "EQUAL_PARTS" } }
+    })
+  });
+
+  assert.equal(result.items[0].loanGain, "50.00");
+  assert.equal(result.items[1].loanGain, "50.00");
+  assert.deepEqual(result.blockers, []);
+});
+
+test("no aplica conserva valores de actividades y el reparto base de préstamos", () => {
+  const data = base();
+  data.savings = [{ memberId: "a", amount: "100.00" }, { memberId: "b", amount: "300.00" }];
+  data.activities = [{
+    id: "activity-1", name: "Actividad", income: "100.00", costs: "0.00", participantCost: "0.00",
+    participants: [
+      { memberId: "a", gain: "40.00", payments: [] },
+      { memberId: "b", gain: "60.00", payments: [] }
+    ], sales: []
+  }];
+  data.payments = [{ interest: "100.00" }];
+  const result = calculateSettlement({
+    ...data,
+    rates: { activityCommissionPercent: 0, loanCommissionPercent: 0, raffleCommissionPercent: 0 },
+    distributionConfig: normalizeLiquidationConfig({ concepts: {
+      loans: { method: "NO_DISTRIBUTION" },
+      activities: { method: "NO_DISTRIBUTION" }
+    } })
+  });
+
+  assert.equal(result.items[0].activityGain, "40.00");
+  assert.equal(result.items[1].activityGain, "60.00");
+  assert.equal(result.items[0].loanGain, "25.00");
+  assert.equal(result.items[1].loanGain, "75.00");
 });
 
 test("informa deuda sin cubrir y distribuye centavos sin pérdida", () => {

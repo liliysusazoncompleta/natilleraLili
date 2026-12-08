@@ -214,21 +214,37 @@ export function calculateSettlement({
     if (loanCommission > interestTotal) warnings.push(`La comisión de préstamos calculada (${money(loanCommission)}) supera los intereses disponibles (${money(interestTotal)}); registre los intereses pendientes antes de liquidar.`);
     const annualCommission = sum([payableActivityCommission, payableLoanCommission]);
     if (annualCommission && !adminWeights.some(Boolean)) warnings.push("No hay socio administrador activo para recibir la comisión anual.");
-    if (interestTotal - payableLoanCommission > 0 && !memberSavings.some(Boolean)) warnings.push("No hay ahorros para repartir los intereses cobrados.");
+    const loanMethod = liquidationConfig.concepts.loans.method;
+    const loanNeedsSavings = ["PROPORTIONAL_SAVINGS", "AVERAGE_MONTHLY_BALANCE", "TIME_WEIGHTED_SAVINGS"].includes(loanMethod)
+      || (loanMethod === "MIXED" && liquidationConfig.concepts.loans.proportionalPercent > 0)
+      || (loanMethod === "HYBRID" && liquidationConfig.concepts.loans.savingsPercent > 0);
+    if (interestTotal - payableLoanCommission > 0 && loanNeedsSavings && !memberSavings.some(Boolean)) warnings.push("No hay ahorros para repartir los intereses cobrados con el método seleccionado.");
     const activityPool = activityTotal - payableActivityCommission;
     const loanPool = interestTotal - payableLoanCommission;
-    const activityShares = calculateConceptShares(
-      activityPool,
-      liquidationConfig.concepts.activities,
-      distributionMetrics,
-      activityGross.flatMap((gain, index) => gain > 0 ? [index] : [])
-    );
-    const loanShares = calculateConceptShares(
-      loanPool,
-      liquidationConfig.concepts.loans,
-      distributionMetrics,
-      members.map((_, index) => index)
-    );
+    const activityMethod = liquidationConfig.concepts.activities.method;
+    const activityShares = activityMethod === "NO_DISTRIBUTION"
+      ? calculateConceptShares(
+        activityPool,
+        { method: "PROPORTIONAL_SAVINGS" },
+        { savings: activityGross },
+        activityGross.flatMap((gain, index) => gain > 0 ? [index] : [])
+      )
+      : calculateConceptShares(
+        activityPool,
+        liquidationConfig.concepts.activities,
+        distributionMetrics,
+        activityMethod === "EQUAL_PARTS"
+          ? members.map((_, index) => index)
+          : activityGross.flatMap((gain, index) => gain > 0 ? [index] : [])
+      );
+    const loanShares = loanMethod === "NO_DISTRIBUTION"
+      ? split(loanPool, memberSavings)
+      : calculateConceptShares(
+        loanPool,
+        liquidationConfig.concepts.loans,
+        distributionMetrics,
+        members.map((_, index) => index)
+      );
     const commissions = split(annualCommission, adminWeights);
     const activityCommissions = split(payableActivityCommission, adminWeights);
     const loanCommissions = split(payableLoanCommission, adminWeights);
