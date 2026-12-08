@@ -472,14 +472,17 @@ export default function Liquidations() {
     </Card>
     <Dialog open={configOpen} onClose={() => !configSaving && cancelConfig()} fullWidth maxWidth="lg">
       <DialogTitle>Configuración de Liquidación de Ganancias</DialogTitle>
-      <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
+      <DialogContent sx={{
+        display: "flex", flexDirection: "column", alignItems: "stretch", gap: 2,
+        pt: "16px !important", minHeight: 0, overflowY: "auto"
+      }}>
         <Alert severity="info">
           La configuración solo aplica a esta vigencia abierta. Los intereses netos se registran como ganancias por préstamos; las ganancias por ahorros no tienen una fuente independiente y no crearán valores. Las rifas conservan los pagos ya distribuidos al cerrar cada sorteo.
         </Alert>
         {liquidationConcepts.map((concept) => {
           const settings = liquidationConfig.concepts[concept] || { method: "PROPORTIONAL_SAVINGS" };
           const help = methodHelp[settings.method];
-          return <Card variant="outlined" key={concept}>
+          return <Card variant="outlined" key={concept} sx={{ flexShrink: 0, overflow: "visible" }}>
             <CardContent sx={{ display: "grid", gap: 1.5 }}>
               <Typography variant="h6">{conceptLabels[concept]}</Typography>
               {concept === "raffles" ? (
@@ -519,7 +522,7 @@ export default function Liquidations() {
               {concept === "savings" && <Alert severity="warning">Actualmente no hay un concepto independiente de rentabilidad del ahorro. Esta configuración queda guardada para una fuente futura; el capital ahorrado no se trata como ganancia.</Alert>}
               {concept === "loans" && <Alert severity="info">La bolsa corresponde a intereses netos disponibles, después de la comisión configurada. La fórmula de cumplimiento usa períodos de recaudo con al menos un aporte registrado.</Alert>}
               {concept === "activities" && <Alert severity="info">La distribución se limita a socios con ganancias de participación registradas en actividades.</Alert>}
-              {help && <Box sx={{ borderLeft: 3, borderColor: "primary.main", pl: 1.5, display: "grid", gap: 0.5 }}>
+              {help && <Box sx={{ borderLeft: 3, borderColor: "primary.main", pl: 1.5, display: "grid", gap: 0.5, minWidth: 0, overflowWrap: "anywhere" }}>
                 <Typography variant="subtitle2">Ayuda del método</Typography>
                 <Typography variant="body2"><strong>Definición:</strong> {help.definition}</Typography>
                 <Typography variant="body2"><strong>Objetivo:</strong> {help.objective}</Typography>
