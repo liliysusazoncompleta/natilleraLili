@@ -16,7 +16,7 @@ const conceptLabels = {
 };
 const methodLabels = {
   PROPORTIONAL_SAVINGS: "Proporcional al ahorro acumulado",
-  EQUAL_PARTS: "Socios participantes por igual",
+  EQUAL_PARTS: "Partes iguales",
   NO_DISTRIBUTION: "No aplica distribución (conservar valores)",
   AVERAGE_MONTHLY_BALANCE: "Según saldo promedio mensual",
   MIXED: "Mixta: solidaria y proporcional",
@@ -34,11 +34,11 @@ const methodHelp = {
     advantages: "Simple, verificable y consistente con la participación de capital."
   },
   EQUAL_PARTS: {
-    definition: "Divide la ganancia de la actividad en partes iguales solo entre los socios activos que participaron en ella.",
-    objective: "Dar la misma participación a quienes figuran como participantes, sin incluir a otros socios activos.",
-    formula: "Ganancia de la actividad / número de socios activos participantes.",
-    example: "Con $900.000 y tres participantes activos, cada participante recibe $300.000; los demás socios reciben $0.",
-    advantages: "Es simple y limita la distribución a quienes participaron en la actividad."
+    definition: "Divide la bolsa en partes iguales entre los socios elegibles para el concepto.",
+    objective: "Dar la misma participación a cada socio elegible, sin ponderar sus ahorros.",
+    formula: "Ganancia del concepto / número de socios elegibles.",
+    example: "Con $900.000 y tres socios elegibles, cada uno recibe $300.000.",
+    advantages: "Es fácil de explicar y cada socio elegible recibe una parte idéntica."
   },
   NO_DISTRIBUTION: {
     definition: "No vuelve a repartir el concepto; conserva los importes ya asignados por el sistema.",
@@ -540,7 +540,7 @@ export default function Liquidations() {
               </Box>}
               {concept === "savings" && <Alert severity="warning">Actualmente no hay un concepto independiente de rentabilidad del ahorro. Esta configuración queda guardada para una fuente futura; el capital ahorrado no se trata como ganancia.</Alert>}
               {concept === "loans" && <Alert severity="info">La bolsa corresponde a intereses netos disponibles, después de la comisión configurada. La fórmula de cumplimiento usa períodos de recaudo con al menos un aporte registrado.</Alert>}
-              {concept === "activities" && <Alert severity="info">La distribución se limita a socios con ganancias de participación registradas en actividades.</Alert>}
+              {concept === "activities" && <Alert severity="info">La distribución se limita a socios activos que participaron en cada actividad. Con partes iguales, los demás socios reciben $0.</Alert>}
               {help && <Box sx={{ borderLeft: 3, borderColor: "primary.main", pl: 1.5, display: "grid", gap: 0.5, minWidth: 0, overflowWrap: "anywhere" }}>
                 <Typography variant="subtitle2">Ayuda del método</Typography>
                 <Typography variant="body2"><strong>Definición:</strong> {help.definition}</Typography>
