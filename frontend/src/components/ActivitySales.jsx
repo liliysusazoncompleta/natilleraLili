@@ -246,6 +246,11 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
       <DialogTitle>Ventas: {activity.name}</DialogTitle>
       <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
         {error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retryLoadSales}>Reintentar</Button>}>{error}</Alert>}
+        {isAdmin && activity.vigencia && activity.vigencia.status !== "ABIERTA" && (
+          <Alert severity="info">
+            La vigencia {activity.vigencia.year} está cerrada. Registrar, editar o eliminar ventas solo está permitido mientras la vigencia está abierta.
+          </Alert>
+        )}
         <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 2 }}>
           <Card variant="outlined"><CardContent>
             <Typography color="text.secondary" variant="body2">{isAdmin ? "Total vendido" : "Total Compras Realizadas"}</Typography>

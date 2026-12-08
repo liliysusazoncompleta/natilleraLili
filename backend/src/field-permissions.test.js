@@ -18,6 +18,21 @@ test("catalogs functional fields without audit, security or technical attributes
   assert.equal(roleFieldCatalog.usuarios.includes("lastLoginAt"), false);
 });
 
+test("preserves raffle projection fields used by the monthly draws screen", () => {
+  const projection = {
+    collectedAmount: "100.00",
+    adminCommission: "3.00",
+    winnerAmount: "97.00",
+    noWinnerAmount: "97.00",
+    eligibleCount: 2,
+    noWinnerShares: [{ memberId: "member-1", type: "SOCIO", amount: "48.50" }]
+  };
+  const response = filterVisibleFields("ADMINISTRADOR", "rifas", { projection });
+  const filteredProjection = filterVisibleFields("ADMINISTRADOR", "rifas", response.projection);
+
+  assert.deepEqual(filteredProjection, projection);
+});
+
 test("applies explicit visibility settings and excludes unknown technical fields", () => {
   const filtered = filterVisibleFields("SOCIO", "ahorros", {
     id: "saving-1", date: new Date("2026-01-01"), amount: 100, observation: "aporte",

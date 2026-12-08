@@ -30,7 +30,8 @@ export const roleFieldCatalog = Object.freeze({
   rifas: [
     "date", "winningNumber", "winner", "prize", "distributions", "month", "drawAt", "finalizedAt",
     "monthlyAmount", "programMonthlyAmount", "vigencia", "hasWinner", "winnerCount", "winners",
-    "winnerMemberId", "collectedAmount", "adminCommission", "projection", "entries", "program",
+    "winnerMemberId", "collectedAmount", "adminCommission", "projection", "winnerAmount",
+    "noWinnerAmount", "eligibleCount", "noWinnerShares", "entries", "program",
     "paidAt", "discountedAt", "annulledAt", "discountedAmount", "status", "eligible", "amount", "member", "type"
   ],
   deudas: [
