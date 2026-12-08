@@ -53,6 +53,17 @@ test("never exposes administrative earnings to non-administrator roles", () => {
   assert.equal(defaultFieldVisibility("ADMINISTRADOR", "socios", "phone"), true);
 });
 
+test("keeps distribution audit metadata restricted to administrators", () => {
+  const record = {
+    id: "l", finalAmount: "100.00", distributionConfigSnapshot: { version: 1 },
+    distributionDetails: { method: "HYBRID" }, calculatedAt: new Date(), calculatedById: "user-1"
+  };
+  const memberView = filterVisibleFields("SOCIO", "liquidaciones", record);
+  assert.deepEqual(memberView, { id: "l", finalAmount: "100.00" });
+  const adminView = filterVisibleFields("ADMINISTRADOR", "liquidaciones", record);
+  assert.equal(adminView.distributionConfigSnapshot.version, 1);
+});
+
 test("omits administrative commission columns from non-admin report exports", () => {
   const columns = ["Socio", "Ahorros", "Comisión administrativa", "Valor final"];
   const fields = ["member", "savings", "adminCommission", "finalAmount"];

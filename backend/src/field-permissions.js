@@ -44,7 +44,8 @@ export const roleFieldCatalog = Object.freeze({
   liquidaciones: [
     "savings", "activityGain", "loanGain", "raffleGain", "adminCommission", "raffleCommission",
     "annualCommission", "activityCommission", "loanCommission", "gananciasAdministradores", "commissionNote", "raffleFeesDiscounted",
-    "debtsDiscounted", "totalGain", "totalDiscountsApplied", "totalPendingPayable", "finalAmount", "member", "vigencia"
+    "debtsDiscounted", "totalGain", "totalDiscountsApplied", "totalPendingPayable", "finalAmount", "member", "vigencia",
+    "distributionConfigSnapshot", "distributionDetails", "calculatedAt", "calculatedById"
   ],
   vigencias: [
     "year", "status", "startDate", "closedAt", "collectionFrequencyDays", "lastPaymentDate",
@@ -70,7 +71,8 @@ export const roleFieldCatalog = Object.freeze({
 export const adminOnlyFieldNames = new Set([
   "adminCommission", "raffleCommission", "annualCommission", "activityCommission",
   "loanCommission", "commissionNote", "comisionAdministrativa", "gananciasAdministradores", "gananciaAdministrador",
-  "utilidadAdministrador", "gananciasDeAdministradores", "utilidadesAdministradores"
+  "utilidadAdministrador", "gananciasDeAdministradores", "utilidadesAdministradores", "distributionConfigSnapshot",
+  "distributionDetails", "calculatedAt", "calculatedById"
 ]);
 
 const privateMemberFields = new Set(["document", "phone", "address", "email"]);
