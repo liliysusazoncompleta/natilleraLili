@@ -270,6 +270,7 @@ export function calculateSettlement({
           activities: participationPercent(activityShares[index], activityPool),
           raffles: participationPercent(sum([raffleGains[index], raffleAdmin[index]]), totalRaffleDistribution)
         },
+        savingsParticipationPercent: "0.00",
         loanParticipationPercent: participationPercent(loanShares[index], loanPool),
         activityParticipationPercent: participationPercent(activityShares[index], activityPool),
         raffleParticipationPercent: participationPercent(sum([raffleGains[index], raffleAdmin[index]]), totalRaffleDistribution),

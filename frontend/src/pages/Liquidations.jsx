@@ -82,7 +82,7 @@ const previewGroups = [
   { label: "Indicadores de distribución", columns: [
     ["averageMonthlyBalance", "Saldo promedio mensual"], ["seniorityPoints", "Puntos de antigüedad"],
     ["contributionPoints", "Cumplimiento de aportes"], ["participationPoints", "Participación en actividades"],
-    ["loanParticipationPercent", "% de ganancias de préstamos"], ["activityParticipationPercent", "% de ganancias de actividades"],
+    ["savingsParticipationPercent", "% de ganancias de ahorros"], ["loanParticipationPercent", "% de ganancias de préstamos"], ["activityParticipationPercent", "% de ganancias de actividades"],
     ["raffleParticipationPercent", "% de distribuciones de rifas"]
   ] },
   { label: "Ganancias y ahorros", columns: [
@@ -131,6 +131,7 @@ export default function Liquidations() {
   const [reopenConfirm, setReopenConfirm] = useState(false);
   const [reopenReason, setReopenReason] = useState("");
   const [liquidationConfig, setLiquidationConfig] = useState({ version: 1, concepts: {} });
+  const [savedLiquidationConfig, setSavedLiquidationConfig] = useState({ version: 1, concepts: {} });
   const [configEditable, setConfigEditable] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [configLoading, setConfigLoading] = useState(false);
@@ -140,6 +141,7 @@ export default function Liquidations() {
   const selectedVigencia = vigencias.find((vigencia) => vigencia.id === vigenciaId);
   const isPendingApproval = selectedVigencia?.status === "LIQUIDADA" && !selectedVigencia.closedAt;
   const isClosed = selectedVigencia?.status === "CERRADA" || (selectedVigencia?.status === "LIQUIDADA" && Boolean(selectedVigencia.closedAt));
+  const configChanged = JSON.stringify(liquidationConfig) !== JSON.stringify(savedLiquidationConfig);
   const configCanSave = liquidationConcepts.every((concept) => {
     const item = liquidationConfig.concepts[concept];
     if (!item) return false;
@@ -175,6 +177,7 @@ export default function Liquidations() {
       .then(({ data }) => {
         if (!active) return;
         setLiquidationConfig(data.config);
+        setSavedLiquidationConfig(data.config);
         setConfigEditable(data.editable);
       })
       .catch((err) => {
@@ -210,17 +213,29 @@ export default function Liquidations() {
     }));
   }
 
-  async function saveLiquidationConfig() {
+  function cancelConfig() {
+    setLiquidationConfig(savedLiquidationConfig);
+    setConfigOpen(false);
+  }
+
+  async function saveLiquidationConfig({ calculatePreview = false } = {}) {
+    if (!configChanged) {
+      setConfigOpen(false);
+      if (calculatePreview) await loadPreview();
+      return;
+    }
     setConfigSaving(true);
     setError("");
     setMessage("");
     try {
       const { data } = await api.put(`/liquidaciones/${vigenciaId}/configuracion`, { config: liquidationConfig });
       setLiquidationConfig(data.config);
+      setSavedLiquidationConfig(data.config);
       setConfigEditable(true);
       setConfigOpen(false);
       setPreview(null);
-      setMessage(`✅ ${data.message}`);
+      if (calculatePreview) await loadPreview();
+      else setMessage(`✅ ${data.message}`);
     } catch (err) {
       setError(err.response?.data?.error || "No fue posible guardar la configuración de liquidación");
     } finally { setConfigSaving(false); }
@@ -238,6 +253,13 @@ export default function Liquidations() {
     } catch (err) {
       setError(err.response?.data?.error || "No fue posible calcular la vista previa");
     } finally { setBusy(false); }
+  }
+
+  function requestPreview() {
+    setError("");
+    setMessage("");
+    if (configEditable) setConfigOpen(true);
+    else loadPreview();
   }
 
   async function liquidateVigencia() {
@@ -330,7 +352,7 @@ export default function Liquidations() {
           disabled={!vigenciaId || busy || configLoading || !configEditable}
           onClick={() => setConfigOpen(true)}
         >Configuración de liquidación de ganancias</Button>}
-        <Button variant="outlined" disabled={!vigenciaId || busy || isClosed} onClick={loadPreview}>Calcular vista previa</Button>
+        <Button variant="outlined" disabled={!vigenciaId || busy || isClosed || configLoading} onClick={requestPreview}>Calcular vista previa</Button>
         {isPendingApproval && <Button variant="outlined" color="warning" disabled={busy} onClick={() => setReopenConfirm(true)}>
           Reabrir liquidación
         </Button>}
@@ -352,6 +374,16 @@ export default function Liquidations() {
         {preview.notices.map((notice) => <Alert key={notice} severity="warning" sx={{ mb: 1 }}>{notice}</Alert>)}
         {preview.blockers.map((blocker) => <Alert key={blocker} severity="error" sx={{ mb: 1 }}>{blocker}</Alert>)}
         <Typography variant="h6" sx={{ my: 2 }}>Vista previa de {preview.vigencia.year}</Typography>
+        {preview.distributionDetails?.concepts && <Card variant="outlined" sx={{ p: 2, mb: 2 }}>
+          <Typography variant="subtitle1" sx={{ mb: 1 }}>Métodos aplicados a esta vista previa</Typography>
+          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1 }}>
+            {Object.entries(preview.distributionDetails.concepts).map(([concept, details]) => (
+              <Typography variant="body2" key={concept}>
+                <strong>{conceptLabels[concept] || concept}:</strong> {methodLabels[details.method] || details.method} · Bolsa {money(details.total)}
+              </Typography>
+            ))}
+          </Box>
+        </Card>}
         <Card sx={{ overflowX: "auto" }}>
           <Table size="small">
             <TableHead>
@@ -438,7 +470,7 @@ export default function Liquidations() {
     </Table>
       <TablePagination component="div" count={history.total} page={page} rowsPerPage={20} rowsPerPageOptions={[20]} onPageChange={(_, value) => setPage(value)} labelDisplayedRows={({ from, to, count }) => `${from}–${to} de ${count}`} />
     </Card>
-    <Dialog open={configOpen} onClose={() => !configSaving && setConfigOpen(false)} fullWidth maxWidth="lg">
+    <Dialog open={configOpen} onClose={() => !configSaving && cancelConfig()} fullWidth maxWidth="lg">
       <DialogTitle>Configuración de Liquidación de Ganancias</DialogTitle>
       <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
         <Alert severity="info">
@@ -500,9 +532,12 @@ export default function Liquidations() {
         })}
       </DialogContent>
       <DialogActions>
-        <Button onClick={() => setConfigOpen(false)} disabled={configSaving}>Cancelar</Button>
-        <Button variant="contained" onClick={saveLiquidationConfig} disabled={!configEditable || !configCanSave || configSaving}>
+        <Button onClick={cancelConfig} disabled={configSaving}>Cancelar</Button>
+        <Button variant="outlined" onClick={() => saveLiquidationConfig()} disabled={!configEditable || !configCanSave || !configChanged || configSaving}>
           {configSaving ? "Guardando..." : "Guardar configuración"}
+        </Button>
+        <Button variant="contained" onClick={() => saveLiquidationConfig({ calculatePreview: true })} disabled={!configCanSave || configSaving}>
+          {configSaving ? "Calculando..." : "Guardar y calcular vista previa"}
         </Button>
       </DialogActions>
     </Dialog>
