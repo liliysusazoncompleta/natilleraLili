@@ -307,6 +307,32 @@ test("reparte intereses por partes iguales entre todos los socios sin exigir aho
   assert.deepEqual(result.blockers, []);
 });
 
+test("reparte ganancias de actividades por igual solo entre sus participantes", () => {
+  const data = base();
+  const members = [...data.members, member("c")];
+  const savings = [
+    { memberId: "a", amount: "100.00" },
+    { memberId: "b", amount: "300.00" },
+    { memberId: "c", amount: "1000.00" }
+  ];
+  const activities = recalculateActivityParticipantGains(members, savings, [{
+    id: "activity-1", name: "Actividad", income: "100.00", costs: "0.00", participantCost: "0.00",
+    participants: [{ memberId: "a", gain: "0.00", payments: [] }, { memberId: "b", gain: "0.00", payments: [] }],
+    sales: []
+  }]);
+  const result = calculateSettlement({
+    ...data,
+    members,
+    savings,
+    activities,
+    rates: { activityCommissionPercent: 0, loanCommissionPercent: 0, raffleCommissionPercent: 0 },
+    distributionConfig: normalizeLiquidationConfig({ concepts: { activities: { method: "EQUAL_PARTS" } } })
+  });
+
+  assert.deepEqual(result.items.map((item) => item.activityGain), ["50.00", "50.00", "0.00"]);
+  assert.deepEqual(result.blockers, []);
+});
+
 test("liquidación recalcula ganancias de actividades con las ventas actuales", () => {
   const data = base();
   data.savings = [{ memberId: "a", amount: "100.00" }, { memberId: "b", amount: "300.00" }];
