@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
 import { allocateRaffleFeeDiscount } from "./raffle-finance.js";
+import { calculateActivityParticipantGains, calculateActivityProfit } from "./activity-finance.js";
+import {
+  calculateConceptShares,
+  calculateDistributionMetrics,
+  normalizeLiquidationConfig
+} from "./liquidation-distribution.js";
 
 const conflict = (message) => Object.assign(new Error(message), { status: 409 });
 
@@ -18,6 +24,34 @@ function sum(values) {
 }
 
 const money = (value) => (value / 100).toFixed(2);
+const participationPercent = (amount, total) => total ? (amount * 10000 / total / 100).toFixed(2) : "0.00";
+
+export function recalculateActivityParticipantGains(members, savings, activities) {
+  const activeMemberIds = new Set(members.map((member) => member.id));
+  const savingsByMember = new Map();
+  for (const saving of savings) {
+    savingsByMember.set(saving.memberId, sum([savingsByMember.get(saving.memberId) || 0, cents(saving.amount)]));
+  }
+
+  return activities.map((activity) => {
+    const participants = activity.participants || [];
+    const gains = calculateActivityParticipantGains(activity, participants, savingsByMember);
+    const gainsByMember = new Map(gains.map((entry) => [entry.memberId, cents(entry.gain)]));
+    const activeGain = sum(gains
+      .filter((entry) => activeMemberIds.has(entry.memberId))
+      .map((entry) => cents(entry.gain)));
+    const actualProfit = cents(calculateActivityProfit(activity, activity.sales || []));
+    const unallocatedActivityProfit = Math.max(0, actualProfit - activeGain);
+    return {
+      ...activity,
+      participants: participants.map((participant) => activeMemberIds.has(participant.memberId)
+        ? { ...participant, gain: money(gainsByMember.get(participant.memberId) || 0) }
+        : participant),
+      unallocatedActivityProfit: money(unallocatedActivityProfit)
+    };
+  });
+}
+
 function formatNoteAmount(value) {
   const [whole, fraction = "00"] = String(value).split(".");
   return `${new Intl.NumberFormat("es-CO").format(BigInt(whole))},${fraction.padEnd(2, "0").slice(0, 2)}`;
@@ -82,9 +116,11 @@ function allocateObligationPayments(obligations, available) {
 
 export function calculateSettlement({
   members, savings, activities, payments, loans, fees, distributions, otherDebts = [],
-  rates = { activityCommissionPercent: 3, loanCommissionPercent: 3, raffleCommissionPercent: 3 }
+  rates = { activityCommissionPercent: 3, loanCommissionPercent: 3, raffleCommissionPercent: 3 },
+  distributionConfig, vigencia, calculatedAt = new Date()
 }) {
   if (!members.length) throw conflict("La vigencia no tiene socios activos para liquidar.");
+  const liquidationConfig = normalizeLiquidationConfig(distributionConfig);
   const warnings = [];
   const byId = new Map(members.map((member, index) => [member.id, index]));
   const byUser = new Map(members.filter((member) => member.userId).map((member) => [member.userId, byId.get(member.id)]));
@@ -94,6 +130,8 @@ export function calculateSettlement({
     if (index === undefined && cents(saving.amount)) warnings.push(`Hay ahorros del socio ${saving.memberId} que no está activo en esta vigencia.`);
     if (index !== undefined) memberSavings[index] = sum([memberSavings[index], cents(saving.amount)]);
   }
+  const distributionMetrics = calculateDistributionMetrics({ members, savings, activities, vigencia, asOf: calculatedAt });
+  distributionMetrics.savings = memberSavings;
   const activityGross = members.map(() => 0);
   const activityDebt = members.map(() => 0);
   const salesDebt = members.map(() => 0);
@@ -128,6 +166,11 @@ export function calculateSettlement({
       if (pending) activityDebtDetails[index].push({ activityId: activity.id, memberId: participant.memberId, pending });
     }
   }
+  for (const activity of activities) {
+    if (cents(activity.unallocatedActivityProfit || "0.00") > 0) {
+      warnings.push(`La actividad "${activity.name}" tiene ganancias por ${money(cents(activity.unallocatedActivityProfit))} sin ganancias asignadas a socios activos.`);
+    }
+  }
   for (const activity of activities) for (const sale of activity.sales) {
     const index = byId.get(sale.memberId);
     const due = cents(sale.unitPrice) * sale.quantity;
@@ -154,6 +197,7 @@ export function calculateSettlement({
     }
   }
   const activityTotal = sum(activityGross);
+  const totalRaffleDistribution = sum([...raffleGains, ...raffleAdmin]);
   const activityIncome = sum(activities.flatMap((activity) => [
     cents(activity.income ?? "0.00"),
     ...activity.sales.map((sale) => {
@@ -203,9 +247,37 @@ export function calculateSettlement({
     if (loanCommission > interestTotal) warnings.push(`La comisión de préstamos calculada (${money(loanCommission)}) supera los intereses disponibles (${money(interestTotal)}); registre los intereses pendientes antes de liquidar.`);
     const annualCommission = sum([payableActivityCommission, payableLoanCommission]);
     if (annualCommission && !adminWeights.some(Boolean)) warnings.push("No hay socio administrador activo para recibir la comisión anual.");
-    if (interestTotal - payableLoanCommission > 0 && !memberSavings.some(Boolean)) warnings.push("No hay ahorros para repartir los intereses cobrados.");
-    const activityShares = split(activityTotal - payableActivityCommission, activityGross);
-    const loanShares = split(interestTotal - payableLoanCommission, memberSavings);
+    const loanMethod = liquidationConfig.concepts.loans.method;
+    const loanNeedsSavings = ["PROPORTIONAL_SAVINGS", "AVERAGE_MONTHLY_BALANCE", "TIME_WEIGHTED_SAVINGS"].includes(loanMethod)
+      || (loanMethod === "MIXED" && liquidationConfig.concepts.loans.proportionalPercent > 0)
+      || (loanMethod === "HYBRID" && liquidationConfig.concepts.loans.savingsPercent > 0);
+    if (interestTotal - payableLoanCommission > 0 && loanNeedsSavings && !memberSavings.some(Boolean)) warnings.push("No hay ahorros para repartir los intereses cobrados con el método seleccionado.");
+    const activityPool = activityTotal - payableActivityCommission;
+    const loanPool = interestTotal - payableLoanCommission;
+    const activityMethod = liquidationConfig.concepts.activities.method;
+    const activityShares = activityMethod === "NO_DISTRIBUTION"
+      ? calculateConceptShares(
+        activityPool,
+        { method: "PROPORTIONAL_SAVINGS" },
+        { savings: activityGross },
+        activityGross.flatMap((gain, index) => gain > 0 ? [index] : [])
+      )
+      : calculateConceptShares(
+        activityPool,
+        liquidationConfig.concepts.activities,
+        distributionMetrics,
+        activityMethod === "EQUAL_PARTS"
+          ? members.map((_, index) => index)
+          : activityGross.flatMap((gain, index) => gain > 0 ? [index] : [])
+      );
+    const loanShares = loanMethod === "NO_DISTRIBUTION"
+      ? split(loanPool, memberSavings)
+      : calculateConceptShares(
+        loanPool,
+        liquidationConfig.concepts.loans,
+        distributionMetrics,
+        members.map((_, index) => index)
+      );
     const commissions = split(annualCommission, adminWeights);
     const activityCommissions = split(payableActivityCommission, adminWeights);
     const loanCommissions = split(payableLoanCommission, adminWeights);
@@ -237,6 +309,33 @@ export function calculateSettlement({
         memberId: member.id, member: { firstName: member.firstName, lastName: member.lastName, document: member.document },
         roleSnapshot: member.role, savings: money(memberSavings[index]), activityGain: money(activityShares[index]),
         loanGain: money(loanShares[index]), raffleGain: money(raffleGains[index]),
+        averageMonthlyBalance: money(distributionMetrics.averageMonthlyBalance[index]),
+        seniorityPoints: (distributionMetrics.seniorityPoints[index] / 100).toFixed(2),
+        contributionPoints: (distributionMetrics.contributionPoints[index] / 100).toFixed(2),
+        participationPoints: (distributionMetrics.participationPoints[index] / 100).toFixed(2),
+        distributionShares: {
+          savings: "0.00",
+          loans: participationPercent(loanShares[index], loanPool),
+          activities: participationPercent(activityShares[index], activityPool),
+          raffles: participationPercent(sum([raffleGains[index], raffleAdmin[index]]), totalRaffleDistribution)
+        },
+        savingsParticipationPercent: "0.00",
+        loanParticipationPercent: participationPercent(loanShares[index], loanPool),
+        activityParticipationPercent: participationPercent(activityShares[index], activityPool),
+        raffleParticipationPercent: participationPercent(sum([raffleGains[index], raffleAdmin[index]]), totalRaffleDistribution),
+        distributionDetails: {
+          averageMonthlyBalance: money(distributionMetrics.averageMonthlyBalance[index]),
+          timeWeightedSavings: distributionMetrics.timeWeightedSavings[index].toString(),
+          seniorityPoints: distributionMetrics.seniorityPoints[index],
+          contributionPoints: distributionMetrics.contributionPoints[index],
+          participationPoints: distributionMetrics.participationPoints[index],
+          distributionShares: {
+            savings: "0.00",
+            loans: participationPercent(loanShares[index], loanPool),
+            activities: participationPercent(activityShares[index], activityPool),
+            raffles: participationPercent(sum([raffleGains[index], raffleAdmin[index]]), totalRaffleDistribution)
+          }
+        },
         adminCommission: money(sum([raffleAdmin[index], commissions[index]])),
         raffleCommission: money(raffleAdmin[index]), annualCommission: money(commissions[index]),
         activityCommission: money(activityCommissions[index]),
@@ -268,6 +367,17 @@ export function calculateSettlement({
       state = {
         items: planned, totalSavings: money(sum(memberSavings)), totalProfit: money(profit),
         commissionTotal: money(sum([payableActivityCommission, payableLoanCommission, sum(raffleAdmin)])),
+        distributionConfig: liquidationConfig,
+        distributionDetails: {
+          version: 1,
+          calculatedAt: calculatedAt.toISOString(),
+          concepts: {
+            savings: { method: liquidationConfig.concepts.savings.method, source: "SIN_FUENTE_DE_GANANCIA", total: "0.00" },
+            loans: { method: liquidationConfig.concepts.loans.method, source: "INTERESES_NETOS", total: money(loanPool) },
+            activities: { method: liquidationConfig.concepts.activities.method, source: "GANANCIAS_DE_PARTICIPANTES", total: money(activityPool) },
+            raffles: { method: liquidationConfig.concepts.raffles.method, source: "DISTRIBUCIONES_DE_SORTEOS_CERRADOS", total: money(totalRaffleDistribution) }
+          }
+        },
         collectedInterest: money(interestTotal), commissionDetails,
         commissionNote: commissionNote(commissionDetails)
       };
@@ -279,7 +389,7 @@ export function calculateSettlement({
   return { ...state, blockers: [...new Set(warnings)] };
 }
 
-export async function loadSettlement(tx, vigenciaId, { allowPending = false } = {}) {
+export async function loadSettlement(tx, vigenciaId, { allowPending = false, calculatedById = null, calculatedAt = new Date() } = {}) {
   const vigencia = await tx.vigencia.findFirst({ where: { id: vigenciaId, deletedAt: null } });
   if (!vigencia) throw Object.assign(new Error("Vigencia no encontrada"), { status: 404 });
   if (vigencia.status === "CERRADA" || (vigencia.status === "LIQUIDADA" && vigencia.closedAt)) {
@@ -311,6 +421,7 @@ export async function loadSettlement(tx, vigenciaId, { allowPending = false } = 
   if (existing && !(allowPending && vigencia.status === "LIQUIDADA" && !vigencia.closedAt)) {
     throw conflict("Ya existen registros de liquidación para esta vigencia; deben revisarse antes del cierre.");
   }
+  const reconciledActivities = recalculateActivityParticipantGains(members, savings, activities);
   const legacyDistributions = legacy.flatMap((raffle) => {
     if (!raffle.distributions.length && raffle.winnerId && cents(raffle.prize) && !cents(raffle.collectedAmount)) {
       return [{ id: `premio-historico-${raffle.id}`, memberId: raffle.winnerId, type: "GANADOR", amount: raffle.prize }];
@@ -318,8 +429,11 @@ export async function loadSettlement(tx, vigenciaId, { allowPending = false } = 
     return raffle.distributions;
   });
   const result = calculateSettlement({
-    members, savings, activities, payments, loans, fees, otherDebts, distributions: [...monthly, ...legacyDistributions],
-    rates: vigencia
+    members, savings, activities: reconciledActivities, payments, loans, fees, otherDebts, distributions: [...monthly, ...legacyDistributions],
+    rates: vigencia,
+    distributionConfig: vigencia.distributionConfig,
+    vigencia,
+    calculatedAt
   });
   const monthlyCommission = sum(monthlyRaffles.map((raffle) => cents(raffle.adminCommission)));
   const rateTotals = new Map();
@@ -346,9 +460,13 @@ export async function loadSettlement(tx, vigenciaId, { allowPending = false } = 
   const publicResult = {
     vigencia: { id: vigencia.id, year: vigencia.year, status: vigencia.status },
     ...result,
+    calculatedById,
     notices: openDraws ? [`Hay ${openDraws} sorteo(s) sin cerrar; no se incluyen distribuciones futuras.`] : []
   };
-  const fingerprint = createHash("sha256").update(JSON.stringify({ publicResult, loans, fees })).digest("hex");
+  const stableResult = { ...publicResult, calculatedById: null };
+  stableResult.distributionDetails = { ...publicResult.distributionDetails };
+  delete stableResult.distributionDetails.calculatedAt;
+  const fingerprint = createHash("sha256").update(JSON.stringify({ publicResult: stableResult, loans, fees })).digest("hex");
   return { ...publicResult, fingerprint, loans, fees };
 }
 
@@ -360,15 +478,21 @@ async function createLiquidationRows(tx, settlement) {
       adminCommission: item.adminCommission, raffleFeesDiscounted: item.raffleFeesDiscounted,
       debtsDiscounted: item.debtsDiscounted, finalAmount: item.finalAmount, roleSnapshot: item.roleSnapshot,
       commissionNote: settlement.commissionNote, totalGain: item.totalGain,
-      totalDiscountsApplied: item.totalDiscountsApplied, totalPendingPayable: item.totalPendingPayable
+      totalDiscountsApplied: item.totalDiscountsApplied, totalPendingPayable: item.totalPendingPayable,
+      ...(settlement.distributionConfig ? { distributionConfigSnapshot: settlement.distributionConfig } : {}),
+      ...(item.distributionDetails ? { distributionDetails: item.distributionDetails } : {}),
+      ...(settlement.distributionDetails?.calculatedAt
+        ? { calculatedAt: new Date(settlement.distributionDetails.calculatedAt) }
+        : {}),
+      ...(settlement.calculatedById ? { calculatedById: settlement.calculatedById } : {})
     } });
   }
 }
 
-export async function saveProvisionalSettlement(tx, settlement) {
+export async function saveProvisionalSettlement(tx, settlement, calculatedById = settlement.calculatedById) {
   if (settlement.blockers.length) throw conflict(settlement.blockers.join(" "));
   if (settlement.vigencia.status !== "ABIERTA") throw conflict("Solo se puede liquidar una vigencia abierta.");
-  await createLiquidationRows(tx, settlement);
+  await createLiquidationRows(tx, { ...settlement, calculatedById });
   const updated = await tx.vigencia.updateMany({
     where: { id: settlement.vigencia.id, status: "ABIERTA", closedAt: null },
     data: { status: "LIQUIDADA", closedAt: null }
@@ -389,6 +513,12 @@ export function assertSettlementMatches(records, settlement) {
     const saved = savedByMember.get(item.memberId);
     if (!saved || settlementFields.some((field) => cents(saved[field]) !== cents(item[field]))) {
       throw conflict("La liquidación guardada no coincide con los saldos actuales; reabra y genere nuevamente la liquidación.");
+    }
+    if (saved.distributionConfigSnapshot && JSON.stringify(saved.distributionConfigSnapshot) !== JSON.stringify(settlement.distributionConfig)) {
+      throw conflict("La configuración de distribución cambió desde la vista previa; reabra y genere nuevamente la liquidación.");
+    }
+    if (saved.distributionDetails && JSON.stringify(saved.distributionDetails) !== JSON.stringify(item.distributionDetails)) {
+      throw conflict("Los indicadores de distribución cambiaron desde la vista previa; reabra y genere nuevamente la liquidación.");
     }
   }
   return true;
@@ -453,7 +583,13 @@ export async function saveSettlement(tx, settlement, userId, {
         adminCommission: item.adminCommission, raffleFeesDiscounted: item.raffleFeesDiscounted,
         debtsDiscounted: item.debtsDiscounted, finalAmount: item.finalAmount, roleSnapshot: item.roleSnapshot,
         commissionNote: settlement.commissionNote, totalGain: item.totalGain,
-        totalDiscountsApplied: item.totalDiscountsApplied, totalPendingPayable: item.totalPendingPayable
+        totalDiscountsApplied: item.totalDiscountsApplied, totalPendingPayable: item.totalPendingPayable,
+        ...(settlement.distributionConfig ? { distributionConfigSnapshot: settlement.distributionConfig } : {}),
+        ...(item.distributionDetails ? { distributionDetails: item.distributionDetails } : {}),
+        ...(settlement.distributionDetails?.calculatedAt
+          ? { calculatedAt: new Date(settlement.distributionDetails.calculatedAt) }
+          : {}),
+        calculatedById: userId
       } });
     }
     for (const payment of item.activityPayments) {
