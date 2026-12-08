@@ -43,15 +43,17 @@ export default function Dashboard() {
       setRefreshing(true);
       setError("");
       try {
-        const debtsResponse = await api.get("/deudas/pendientes", { params });
-        const loansResponse = await api.get("/prestamos/resumen", { params });
         const dashboardResponse = await api.get("/dashboard", { params });
         if (!active || currentRequest !== requestId) return;
-        const mergedDashboard = dashboardWithOfficialDebtTotals(
-          dashboardResponse.data,
-          debtsResponse.data,
-          loansResponse.data
-        );
+        let mergedDashboard = dashboardResponse.data;
+        if (!dashboardResponse.data.financialSummary) {
+          const [debtsResponse, loansResponse] = await Promise.all([
+            api.get("/deudas/pendientes", { params }),
+            api.get("/prestamos/resumen", { params })
+          ]);
+          if (!active || currentRequest !== requestId) return;
+          mergedDashboard = dashboardWithOfficialDebtTotals(mergedDashboard, debtsResponse.data, loansResponse.data);
+        }
         setData(mergedDashboard);
         hasLoaded.current = true;
       } catch (err) {
@@ -77,7 +79,11 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (user?.role === "ADMINISTRADOR") {
-      api.get("/vigencias", { params: { pageSize: 100 } }).then(({ data }) => setVigencias(data.items || [])).catch(() => setVigencias([]));
+      api.get("/vigencias", { params: { pageSize: 100 } }).then(({ data }) => {
+        const options = data.items || [];
+        setVigencias(options);
+        setVigenciaId((current) => current || options.find((item) => item.status === "ABIERTA")?.id || options[0]?.id || "");
+      }).catch(() => setVigencias([]));
     }
   }, [user?.role]);
 
@@ -99,6 +105,9 @@ export default function Dashboard() {
     <Box>
       <Typography variant="h4" sx={{ mb: 3 }}>{user?.role === "SOCIO" ? "Mi resumen financiero" : "Resumen ejecutivo"}</Typography>
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+      {data.financialReconciliation?.passed === false && <Alert severity="error" sx={{ mb: 2 }}>
+        Los totales financieros de esta vigencia no conciliaron con la liquidación. No confirme el cierre hasta revisar las diferencias: {data.financialReconciliation.checks.filter((check) => Number(check.difference.replace(/[^\d.-]/g, "")) !== 0).map((check) => `${check.concept}: ${check.difference}`).join(" · ")}
+      </Alert>}
       {refreshing && hasLoaded.current && <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>Actualizando cifras financieras…</Typography>}
       <FilterBar
         filters={[{ name: "vigenciaId", label: "Vigencia", options: vigencias.map((vigencia) => ({ value: vigencia.id, label: String(vigencia.year) })) }]}
@@ -132,15 +141,17 @@ export default function Dashboard() {
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Intereses recaudados" value={data.interesesRecaudados} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Intereses pendientes" value={data.interesesPendientes} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Total adeudado a la natillera" value={data.deudasPendientes} /></Grid>
-            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Saldo pendiente de recaudo" value={data.deudasPendientes} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Pendiente neto tras liquidación" value={data.totalPendingPayable} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Préstamos activos" value={data.prestamosActivos} currency={false} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Préstamos finalizados" value={data.prestamosFinalizados} currency={false} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Créditos cancelados" value={data.prestamosCancelados} currency={false} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Socios con deuda vigente" value={data.sociosConDeudaVigente} currency={false} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Socios activos" value={data.sociosActivos} currency={false} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Ganancia neta actividades" value={data.gananciasActividades} /></Grid>
-            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Intereses generados por préstamos" value={data.gananciasPrestamos} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Ganancia distribuible de préstamos" value={data.gananciasPrestamos} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Ganancias rifas" value={data.gananciasRifas} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Ganancias totales distribuidas" value={data.gananciasDistribuidas} /></Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Comisión administrativa" value={data.comisionAdministrativa} /></Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}><Kpi label="Valor a entregar" value={data.valorTotalEntregar} /></Grid>
             <Grid size={{ xs: 12, md: 7 }}>
               <Card><CardContent><Typography fontWeight={700} sx={{ mb: 2 }}>Estado financiero</Typography>

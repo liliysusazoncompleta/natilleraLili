@@ -79,7 +79,7 @@ export function calculateSaleTotals({ quantity, unitCost, unitPrice }) {
   if (!Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 2147483647) {
     throw new RangeError("La cantidad debe ser un entero positivo válido");
   }
-  const cost = toCents(unitCost) * quantity;
+  const cost = toCents(unitCost ?? "0.00") * quantity;
   const price = toCents(unitPrice) * quantity;
   if (!Number.isSafeInteger(cost) || !Number.isSafeInteger(price) || cost > 99999999999999 || price > 99999999999999) {
     throw new RangeError("El total de la venta excede el valor permitido");
@@ -132,8 +132,8 @@ export function pendingSaleDebts(sales) {
 }
 
 export function calculateActivityTotals(activity, sales) {
-  let income = toCents(activity.income);
-  let costs = toCents(activity.costs);
+  let income = toCents(activity.income ?? "0.00");
+  let costs = toCents(activity.costs ?? "0.00");
   for (const sale of sales) {
     const totals = calculateSaleTotals(sale);
     income += toCents(totals.price);
@@ -150,8 +150,8 @@ export function calculateActivityProfit(activity, sales) {
 }
 
 export function summarizeActivityFinancials(activity, sales = []) {
-  const directIncome = toCents(activity.income);
-  const directCosts = toCents(activity.costs);
+  const directIncome = toCents(activity.income ?? "0.00");
+  const directCosts = toCents(activity.costs ?? "0.00");
   let salesIncome = 0;
   let salesCosts = 0;
   for (const sale of sales) {
