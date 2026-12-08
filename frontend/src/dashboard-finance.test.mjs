@@ -60,3 +60,41 @@ test("dashboard does not expose debt indicators hidden by dashboard field permis
   );
   assert.deepEqual(dashboard, { totalAhorrado: 500_000 });
 });
+
+test("dashboard prefers the vigencia financial summary shared with liquidation preview", () => {
+  const dashboard = dashboardWithOfficialDebtTotals(
+    {
+      totalAhorrado: 1,
+      gananciasActividades: 2,
+      financialSummary: {
+        totalAhorrado: "100.00",
+        gananciasActividades: "60.00",
+        gananciasPrestamos: "20.00",
+        gananciasRifas: "10.00",
+        deudasPendientes: "30.00",
+        deudasPorConcepto: { activities: "5.00", sales: "4.00", raffles: "1.00", loans: "20.00", other: "0.00", total: "30.00" },
+        interesesRecaudados: "20.00",
+        totalPrestado: "50.00",
+        capitalRecuperado: "10.00",
+        carteraPendiente: "40.00",
+        interesesGenerados: "25.00",
+        interesesPendientes: "5.00",
+        prestamosActivos: 1,
+        prestamosFinalizados: 0,
+        prestamosCancelados: 0,
+        prestamosConDeuda: 1,
+        totalCarteraPrestamos: "45.00",
+        totalRecaudadoPrestamos: "20.00",
+        sociosConDeudaVigente: 1,
+        valorTotalEntregar: "80.00"
+      }
+    },
+    { items: [], totals: { activities: 999, sales: 0, raffles: 0, loans: 0, total: 999 } },
+    { capitalPrestadoTotal: 999, capitalPendiente: 999 }
+  );
+
+  assert.equal(dashboard.gananciasActividades, "60.00");
+  assert.equal(dashboard.deudasPendientes, "30.00");
+  assert.equal(dashboard.totalPrestado, "50.00");
+  assert.equal(dashboard.valorTotalEntregar, "80.00");
+});

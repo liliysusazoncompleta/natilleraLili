@@ -5,7 +5,8 @@ export const roleFieldCatalog = Object.freeze({
     "prestamosFinalizados", "prestamosCancelados", "prestamosConDeuda", "totalCarteraPrestamos",
     "totalRecaudadoPrestamos", "sociosConDeudaVigente", "deudasPorConcepto", "sociosActivos",
     "gananciasActividades", "gananciasPrestamos", "gananciasRifas", "comisionAdministrativa",
-    "valorTotalEntregar", "numeroRifa", "gananciasPropias", "valorProyectadoLiquidacion", "rifasPendientes"
+    "valorTotalEntregar", "numeroRifa", "gananciasPropias", "valorProyectadoLiquidacion", "rifasPendientes",
+    "totalPendingPayable", "totalDiscountsApplied", "gananciasDistribuidas"
   ],
   socios: [
     "firstName", "lastName", "document", "phone", "address", "email", "birthDate", "joinedAt",

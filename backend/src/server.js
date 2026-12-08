@@ -4358,7 +4358,17 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
 app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res, next) => {
   try {
     res.set("Cache-Control", "private, no-store");
-    const vigenciaId = req.query.vigenciaId;
+    let vigenciaId = req.query.vigenciaId;
+    if (req.user.role === "ADMINISTRADOR" && !vigenciaId) {
+      const selectedVigencia = await prisma.vigencia.findFirst({
+        where: { deletedAt: null, status: "ABIERTA" },
+        orderBy: { year: "desc" },
+        select: { id: true }
+      }) || await prisma.vigencia.findFirst({
+        where: { deletedAt: null }, orderBy: { year: "desc" }, select: { id: true }
+      });
+      vigenciaId = selectedVigencia?.id;
+    }
     if (req.user.role === "SOCIO") {
       if (!req.memberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
       const savingWhere = { memberId: req.memberId, deletedAt: null, ...(vigenciaId ? { vigenciaId } : {}) };
@@ -4452,17 +4462,44 @@ app.get("/api/dashboard", requirePermission("dashboard", "ver"), async (req, res
         _sum: { finalAmount: true }, _count: true
       }) : Promise.resolve(null)
     ]);
+    const canonicalSettlement = req.user.role === "ADMINISTRADOR" && vigenciaId
+      ? await loadSettlement(prisma, vigenciaId, { allowPending: true, allowClosed: true })
+      : null;
+    const financialSummary = canonicalSettlement?.financialSummary;
     const adminDashboard = {
-      totalAhorrado: savings._sum.amount || 0,
-      ...Object.fromEntries(["totalPrestado", "carteraPendiente", "capitalRecuperado", "interesesGenerados", "interesesRecaudados", "interesesPendientes", "prestamosActivos", "prestamosFinalizados", "prestamosCancelados", "prestamosConDeuda", "totalCarteraPrestamos", "totalRecaudadoPrestamos", "sociosConDeudaVigente", "deudasPendientes", "deudasPorConcepto"].map((field) => [field, null])),
-      sociosActivos: activeMembers,
-      gananciasActividades: roundMoney(activities.reduce((sum, activity) => sum + calculateActivityProfit(activity, activity.sales), 0)),
-      gananciasPrestamos: loans._sum.generatedInterest || 0,
-      gananciasRifas: roundMoney(Number(monthlyRaffleGains._sum.amount || 0) + Number(legacyRaffleGains._sum.amount || 0) + Number(legacyWinnerPrizes._sum.prize || 0)),
-      comisionAdministrativa: null,
-      valorTotalEntregar: closedAmounts?._count ? closedAmounts._sum.finalAmount : null
+      totalAhorrado: financialSummary?.totalAhorrado ?? savings._sum.amount ?? 0,
+      totalPrestado: financialSummary?.totalPrestado ?? null,
+      carteraPendiente: financialSummary?.carteraPendiente ?? null,
+      capitalRecuperado: financialSummary?.capitalRecuperado ?? null,
+      interesesGenerados: financialSummary?.interesesGenerados ?? null,
+      interesesRecaudados: financialSummary?.interesesRecaudados ?? null,
+      interesesPendientes: financialSummary?.interesesPendientes ?? null,
+      prestamosActivos: financialSummary?.prestamosActivos ?? null,
+      prestamosFinalizados: financialSummary?.prestamosFinalizados ?? null,
+      prestamosCancelados: financialSummary?.prestamosCancelados ?? null,
+      prestamosConDeuda: financialSummary?.prestamosConDeuda ?? null,
+      totalCarteraPrestamos: financialSummary?.totalCarteraPrestamos ?? null,
+      totalRecaudadoPrestamos: financialSummary?.totalRecaudadoPrestamos ?? null,
+      sociosConDeudaVigente: financialSummary?.sociosConDeudaVigente ?? null,
+      deudasPendientes: financialSummary?.deudasPendientes ?? null,
+      deudasPorConcepto: financialSummary?.deudasPorConcepto ?? null,
+      totalPendingPayable: financialSummary?.totalPendingPayable ?? null,
+      totalDiscountsApplied: financialSummary?.totalDiscountsApplied ?? null,
+      gananciasDistribuidas: financialSummary?.gananciasDistribuidas ?? null,
+      sociosActivos: financialSummary?.sociosActivos ?? activeMembers,
+      gananciasActividades: financialSummary?.gananciasActividades ?? roundMoney(activities.reduce((sum, activity) => sum + calculateActivityProfit(activity, activity.sales), 0)),
+      gananciasPrestamos: financialSummary?.gananciasPrestamos ?? loans._sum.generatedInterest ?? 0,
+      gananciasRifas: financialSummary?.gananciasRifas ?? roundMoney(Number(monthlyRaffleGains._sum.amount || 0) + Number(legacyRaffleGains._sum.amount || 0) + Number(legacyWinnerPrizes._sum.prize || 0)),
+      comisionAdministrativa: financialSummary?.comisionAdministrativa ?? null,
+      valorTotalEntregar: financialSummary?.valorTotalEntregar ?? (closedAmounts?._count ? closedAmounts._sum.finalAmount : null)
     };
-    res.json(await applyObjectFieldPermissions(req.user.role, "dashboard", adminDashboard));
+    const visibleDashboard = await applyObjectFieldPermissions(req.user.role, "dashboard", adminDashboard);
+    res.json({
+      ...visibleDashboard,
+      ...(req.user.role === "ADMINISTRADOR" && financialSummary
+        ? { financialSummary, financialReconciliation: canonicalSettlement.financialReconciliation }
+        : {})
+    });
   } catch (error) { next(error); }
 });
 

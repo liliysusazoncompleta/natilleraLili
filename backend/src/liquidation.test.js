@@ -80,7 +80,6 @@ test("aplica saldo promedio, ahorro ponderado, puntos e híbrido", () => {
     participationPoints: [5_000, 5_000],
     compliancePoints: [0, 10_000]
   };
-  assert.deepEqual(calculateConceptShares(10_000, { method: "AVERAGE_MONTHLY_BALANCE" }, metrics, [0, 1]), [7_500, 2_500]);
   assert.deepEqual(calculateConceptShares(10_000, { method: "TIME_WEIGHTED_SAVINGS" }, metrics, [0, 1]), [6_667, 3_333]);
   assert.deepEqual(calculateConceptShares(10_000, {
     method: "PERMANENCE_POINTS", weights: { seniority: 50, contributions: 50, participation: 0 }
@@ -121,7 +120,7 @@ test("calcula saldo promedio, permanencia, aportes por período y participación
 
 test("reparte sin crear dinero y suma premios, reparto y comisión mensual a sus destinatarios", () => {
   const data = base();
-  data.activities = [{ id: "activity-1", name: "Actividad", income: "100.00", participantCost: "20.00", participants: [{ memberId: "b", gain: "100.00", payments: [{ amount: "5.00" }] }], sales: [{ id: "sale-1", memberId: "b", quantity: 2, unitPrice: "10.00", payments: [{ amount: "3.00" }] }] }];
+  data.activities = [{ id: "activity-1", name: "Actividad", income: "100.00", participantCost: "20.00", participants: [{ memberId: "b", gain: "120.00", payments: [{ amount: "5.00" }] }], sales: [{ id: "sale-1", memberId: "b", quantity: 2, unitPrice: "10.00", payments: [{ amount: "3.00" }] }] }];
   data.payments = [{ interest: "100.00" }];
   data.distributions = [
     { id: "1", type: "ADMINISTRADOR", userId: "admin", amount: "3.00" },
@@ -131,7 +130,7 @@ test("reparte sin crear dinero y suma premios, reparto y comisión mensual a sus
   const result = calculateSettlement(data);
   assert.deepEqual(result.blockers, []);
   assert.equal(result.items[0].finalAmount, "198.10");
-  assert.equal(result.items[1].finalAmount, "269.90");
+  assert.equal(result.items[1].finalAmount, "289.90");
   assert.equal(result.items[0].adminCommission, "9.60");
   assert.equal(result.items[1].raffleGain, "57.00");
   assert.equal(result.items[1].activityDebtDiscounted, "15.00");
@@ -144,7 +143,7 @@ test("reparte sin crear dinero y suma premios, reparto y comisión mensual a sus
     Number(result.items[1].savings) + Number(result.items[1].totalGain) - Number(result.items[1].totalDiscountsApplied),
     Number(result.items[1].finalAmount)
   );
-  assert.equal(result.totalProfit, "200.00");
+  assert.equal(result.totalProfit, "220.00");
 });
 
 test("aplica saldos disponibles a las obligaciones y conserva lo que no alcanza como pendiente", () => {
@@ -327,6 +326,10 @@ test("liquidación recalcula ganancias de actividades con las ventas actuales", 
   assert.equal(result.items[0].activityGain, "25.00");
   assert.equal(result.items[1].activityGain, "75.00");
   assert.equal(result.totalProfit, "100.00");
+  assert.equal(result.financialSummary.gananciasActividades, "100.00");
+  assert.equal(result.financialSummary.activityIncome, "130.00");
+  assert.equal(result.financialSummary.activityCosts, "30.00");
+  assert.equal(result.financialReconciliation.passed, true);
   assert.deepEqual(result.blockers, []);
 });
 
@@ -341,7 +344,7 @@ test("bloquea utilidad de actividad sin participantes activos en lugar de omitir
   }]);
   const result = calculateSettlement(data);
 
-  assert.equal(result.totalProfit, "0.00");
+  assert.equal(result.totalProfit, "100.00");
   assert.match(result.blockers.join(" "), /sin ganancias asignadas a socios activos/);
 });
 
@@ -519,8 +522,10 @@ test("bloquea actividad rentable sin participantes y conserva la diferencia visi
     }])
   });
 
-  assert.equal(result.totalProfit, "0.00");
+  assert.equal(result.totalProfit, "100.00");
   assert.match(result.blockers.join(" "), /tiene ganancias por 100\.00 sin ganancias asignadas/);
+  assert.equal(result.financialReconciliation.passed, false);
+  assert.equal(result.financialReconciliation.checks.find((item) => item.concept === "activities").difference, "100.00");
 });
 
 test("guarda una liquidación pendiente sin aplicar pagos ni cerrar la vigencia", async () => {

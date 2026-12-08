@@ -389,6 +389,9 @@ export default function Liquidations() {
         </Alert>
         {preview.notices.map((notice) => <Alert key={notice} severity="warning" sx={{ mb: 1 }}>{notice}</Alert>)}
         {preview.blockers.map((blocker) => <Alert key={blocker} severity="error" sx={{ mb: 1 }}>{blocker}</Alert>)}
+        {preview.financialReconciliation?.passed === false && <Alert severity="error" sx={{ mb: 1 }}>
+          Conciliación financiera fallida: {preview.financialReconciliation.checks.filter((check) => Number(check.difference.replace(/[^\d.-]/g, "")) !== 0).map((check) => `${check.concept}: ${check.difference}`).join(" · ")}. La liquidación no puede confirmarse.
+        </Alert>}
         <Typography variant="h6" sx={{ my: 2 }}>Vista previa de {preview.vigencia.year}</Typography>
         {preview.distributionDetails?.concepts && <Card variant="outlined" sx={{ p: 2, mb: 2 }}>
           <Typography variant="subtitle1" sx={{ mb: 1 }}>Métodos aplicados a esta vista previa</Typography>

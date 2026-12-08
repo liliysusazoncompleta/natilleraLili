@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { allocateRaffleFeeDiscount } from "./raffle-finance.js";
-import { calculateActivityParticipantGains, calculateActivityProfit } from "./activity-finance.js";
+import { calculateActivityParticipantGains, calculateActivityProfit, summarizeActivityFinancials } from "./activity-finance.js";
 import {
   calculateConceptShares,
   calculateDistributionMetrics,
@@ -116,6 +116,7 @@ function allocateObligationPayments(obligations, available) {
 
 export function calculateSettlement({
   members, savings, activities, payments, loans, fees, distributions, otherDebts = [],
+  allVigenciaLoans = loans,
   rates = { activityCommissionPercent: 3, loanCommissionPercent: 3, raffleCommissionPercent: 3 },
   distributionConfig, vigencia, calculatedAt = new Date()
 }) {
@@ -198,14 +199,10 @@ export function calculateSettlement({
   }
   const activityTotal = sum(activityGross);
   const totalRaffleDistribution = sum([...raffleGains, ...raffleAdmin]);
-  const activityIncome = sum(activities.flatMap((activity) => [
-    cents(activity.income ?? "0.00"),
-    ...activity.sales.map((sale) => {
-      const amount = cents(sale.unitPrice) * sale.quantity;
-      if (!Number.isSafeInteger(amount)) throw conflict("El ingreso bruto de ventas excede el límite de cálculo seguro.");
-      return amount;
-    })
-  ]));
+  const activityFinancials = activities.map((activity) => summarizeActivityFinancials(activity, activity.sales || []));
+  const activityIncome = sum(activityFinancials.map((summary) => cents(summary.totalIncome)));
+  const activityCosts = sum(activityFinancials.map((summary) => cents(summary.totalCosts)));
+  const activityProfit = sum(activityFinancials.map((summary) => cents(summary.gain)));
   const collectedInterest = sum(payments.map((payment) => cents(payment.interest)));
   const currentVigenciaId = members[0].vigenciaId;
   const currentLoans = loans.filter((loan) => !loan.vigenciaId || loan.vigenciaId === currentVigenciaId);
@@ -238,7 +235,7 @@ export function calculateSettlement({
     if (seen.has(extraInterest)) throw conflict("El reparto de intereses descontados no converge a centavos; revise las deudas antes de liquidar.");
     seen.add(extraInterest);
     const interestTotal = sum([collectedInterest, extraInterest]);
-    const profit = sum([activityTotal, interestTotal]);
+    const profit = sum([activityProfit, interestTotal]);
     const payableActivityCommission = Math.min(activityCommission, activityTotal);
     const loanCommissionBase = Math.min(generatedInterest, interestTotal);
     const loanCommission = commissionFor(loanCommissionBase, loanRate);
@@ -364,9 +361,92 @@ export function calculateSettlement({
           calculated: money(sum(raffleAdmin)), applied: money(sum(raffleAdmin)), rates: []
         }
       };
+      const reconciliation = [
+        { concept: "activities", expected: activityProfit, calculated: sum([...activityShares, payableActivityCommission]) },
+        { concept: "loans", expected: interestTotal, calculated: sum([...loanShares, payableLoanCommission]) },
+        { concept: "raffles", expected: totalRaffleDistribution, calculated: sum([...raffleGains, ...raffleAdmin]) },
+        { concept: "savings", expected: sum(memberSavings), calculated: sum(planned.map((item) => cents(item.savings))) },
+        { concept: "totalGain", expected: sum(planned.map((item) => cents(item.totalGain))), calculated: sum(planned.map((item) => cents(item.totalGain))) },
+        {
+          concept: "finalAmount",
+          expected: sum(planned.map((item) => cents(item.finalAmount))),
+          calculated: sum(planned.map((item) => sum([cents(item.savings), cents(item.totalGain), -cents(item.totalDiscountsApplied)])))
+        }
+      ].map((check) => ({
+        ...check,
+        difference: check.expected - check.calculated,
+        expected: money(check.expected),
+        calculated: money(check.calculated),
+        differenceAmount: money(check.expected - check.calculated)
+      }));
+      const financialReconciliation = {
+        passed: reconciliation.every((check) => check.difference === 0),
+        checks: reconciliation.map(({ concept, expected, calculated, differenceAmount }) => ({ concept, expected, calculated, difference: differenceAmount }))
+      };
+      if (!financialReconciliation.passed) {
+        warnings.push(`Inconsistencia financiera: ${reconciliation.filter((check) => check.difference !== 0).map((check) => `${check.concept} ${money(check.difference)}`).join(", ")}. Actualice los registros antes de liquidar.`);
+      }
       state = {
         items: planned, totalSavings: money(sum(memberSavings)), totalProfit: money(profit),
         commissionTotal: money(sum([payableActivityCommission, payableLoanCommission, sum(raffleAdmin)])),
+        financialSummary: (() => {
+          const loanPrincipal = sum(allVigenciaLoans.map((loan) => cents(loan.principal ?? "0.00")));
+          const capitalPending = sum(allVigenciaLoans.map((loan) => cents(loan.balance ?? "0.00")));
+          const generatedInterestTotal = sum(allVigenciaLoans.map((loan) => cents(loan.generatedInterest ?? "0.00")));
+          const pendingInterestTotal = sum(allVigenciaLoans.map((loan) => cents(loan.pendingInterest ?? "0.00")));
+          const capitalRecovered = sum(payments.map((payment) => cents(payment.principal ?? "0.00")));
+          const interestCollected = sum(payments.map((payment) => cents(payment.interest ?? "0.00")));
+          const totalCollected = sum(payments.map((payment) => cents(payment.amount ?? "0.00")));
+          const debtByConcept = {
+            activities: sum(activityDebt),
+            sales: sum(salesDebt),
+            raffles: sum(feeTotals),
+            loans: sum(allVigenciaLoans.flatMap((loan) => [cents(loan.balance ?? "0.00"), cents(loan.pendingInterest ?? "0.00")])),
+            other: sum(otherDebtTotals)
+          };
+          debtByConcept.total = sum(Object.values(debtByConcept));
+          const membersWithDebt = members.reduce((count, _, index) => count + Number(
+            feeTotals[index] + loanTotals[index] + activityDebt[index] + salesDebt[index] + otherDebtTotals[index] > 0
+          ), 0);
+          return {
+            totalAhorrado: money(sum(memberSavings)),
+            activityIncomeDirect: money(sum(activities.map((activity) => cents(activity.income ?? "0.00")))),
+            activitySalesIncome: money(sum(activityFinancials.map((summary) => cents(summary.salesIncome)))),
+            activityIncome: money(activityIncome),
+            activityCostsDirect: money(sum(activities.map((activity) => cents(activity.costs ?? "0.00")))),
+            activitySalesCosts: money(sum(activityFinancials.map((summary) => cents(summary.salesCosts)))),
+            activityCosts: money(activityCosts),
+            gananciasActividades: money(activityProfit),
+            gananciasActividadesDistribuidas: money(sum(planned.map((item) => cents(item.activityGain)))),
+            comisionActividades: money(payableActivityCommission),
+            gananciasPrestamos: money(sum(planned.map((item) => sum([cents(item.loanGain), cents(item.loanCommission)])))),
+            interesesGenerados: money(generatedInterestTotal),
+            interesesRecaudados: money(interestCollected),
+            interesesPendientes: money(pendingInterestTotal),
+            totalPrestado: money(loanPrincipal),
+            capitalRecuperado: money(capitalRecovered),
+            carteraPendiente: money(capitalPending),
+            totalCarteraPrestamos: money(sum([capitalPending, pendingInterestTotal])),
+            totalRecaudadoPrestamos: money(totalCollected),
+            gananciasRifas: money(sum(raffleGains)),
+            comisionRifas: money(sum(raffleAdmin)),
+            deudasPorConcepto: Object.fromEntries(Object.entries(debtByConcept).map(([key, amount]) => [key, money(amount)])),
+            deudasPendientes: money(debtByConcept.total),
+            sociosActivos: members.length,
+            prestamosActivos: allVigenciaLoans.filter((loan) => loan.status === "ACTIVO").length,
+            prestamosFinalizados: allVigenciaLoans.filter((loan) => ["FINALIZADO", "PAGADO"].includes(loan.status)).length,
+            prestamosCancelados: allVigenciaLoans.filter((loan) => cents(loan.balance ?? "0.00") === 0 && cents(loan.pendingInterest ?? "0.00") === 0).length,
+            prestamosConDeuda: allVigenciaLoans.filter((loan) => cents(loan.balance ?? "0.00") > 0 || cents(loan.pendingInterest ?? "0.00") > 0).length,
+            sociosConDeudaVigente: membersWithDebt,
+            totalGain: money(sum(planned.map((item) => cents(item.totalGain)))),
+            gananciasDistribuidas: money(sum(planned.map((item) => cents(item.totalGain)))),
+            comisionAdministrativa: money(sum([payableActivityCommission, payableLoanCommission, sum(raffleAdmin)])),
+            totalDiscountsApplied: money(sum(planned.map((item) => cents(item.totalDiscountsApplied)))),
+            totalPendingPayable: money(sum(planned.map((item) => cents(item.totalPendingPayable)))),
+            valorTotalEntregar: money(sum(planned.map((item) => cents(item.finalAmount))))
+          };
+        })(),
+        financialReconciliation,
         distributionConfig: liquidationConfig,
         distributionDetails: {
           version: 1,
@@ -389,15 +469,16 @@ export function calculateSettlement({
   return { ...state, blockers: [...new Set(warnings)] };
 }
 
-export async function loadSettlement(tx, vigenciaId, { allowPending = false, calculatedById = null, calculatedAt = new Date() } = {}) {
+export async function loadSettlement(tx, vigenciaId, { allowPending = false, allowClosed = false, calculatedById = null, calculatedAt = new Date() } = {}) {
   const vigencia = await tx.vigencia.findFirst({ where: { id: vigenciaId, deletedAt: null } });
   if (!vigencia) throw Object.assign(new Error("Vigencia no encontrada"), { status: 404 });
-  if (vigencia.status === "CERRADA" || (vigencia.status === "LIQUIDADA" && vigencia.closedAt)) {
+  const isClosed = vigencia.status === "CERRADA" || (vigencia.status === "LIQUIDADA" && Boolean(vigencia.closedAt));
+  if (isClosed && !allowClosed) {
     throw conflict("No es posible modificar la liquidación porque la vigencia ya se encuentra cerrada.");
   }
-  if (vigencia.status === "LIQUIDADA" && !allowPending) throw conflict("La vigencia ya tiene una liquidación pendiente de aprobación.");
-  if (!["ABIERTA", "LIQUIDADA"].includes(vigencia.status)) throw conflict("El estado de la vigencia no permite liquidar.");
-  const [members, savings, activities, payments, loans, otherDebts, fees, monthly, monthlyRaffles, legacy, openDraws, existing] = await Promise.all([
+  if (vigencia.status === "LIQUIDADA" && !isClosed && !allowPending) throw conflict("La vigencia ya tiene una liquidación pendiente de aprobación.");
+  if (!["ABIERTA", "LIQUIDADA", ...(allowClosed ? ["CERRADA"] : [])].includes(vigencia.status)) throw conflict("El estado de la vigencia no permite liquidar.");
+  const [members, savings, activities, payments, loans, allVigenciaLoans, otherDebts, fees, monthly, monthlyRaffles, legacy, openDraws, existing] = await Promise.all([
     tx.member.findMany({ where: { vigenciaId, status: "ACTIVO", deletedAt: null }, orderBy: { id: "asc" } }),
     tx.saving.findMany({ where: { vigenciaId, deletedAt: null, date: { lte: new Date() } }, orderBy: { id: "asc" } }),
     tx.activity.findMany({
@@ -407,6 +488,7 @@ export async function loadSettlement(tx, vigenciaId, { allowPending = false, cal
     }),
     tx.loanPayment.findMany({ where: { annulledAt: null, loan: { vigenciaId, deletedAt: null } }, orderBy: { id: "asc" } }),
     tx.loan.findMany({ where: { deletedAt: null, OR: [{ balance: { gt: 0 } }, { pendingInterest: { gt: 0 } }] }, orderBy: [{ date: "asc" }, { id: "asc" }] }),
+    tx.loan.findMany({ where: { vigenciaId, deletedAt: null }, select: { principal: true, balance: true, pendingInterest: true, generatedInterest: true, status: true } }),
     tx.debt.findMany({ where: { vigenciaId, status: "PENDIENTE", deletedAt: null }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
     tx.raffleMemberPayment.findMany({ where: { paidAt: null, annulledAt: null, raffleMonth: { program: { vigenciaId } } }, orderBy: [{ raffleMonth: { drawAt: "asc" } }, { id: "asc" }] }),
     tx.raffleProgramDistribution.findMany({ where: { raffleMonth: { finalizedAt: { not: null }, program: { vigenciaId } } }, orderBy: { id: "asc" } }),
@@ -418,7 +500,7 @@ export async function loadSettlement(tx, vigenciaId, { allowPending = false, cal
     tx.raffleMonth.count({ where: { program: { vigenciaId }, finalizedAt: null } }),
     tx.liquidation.count({ where: { vigenciaId } })
   ]);
-  if (existing && !(allowPending && vigencia.status === "LIQUIDADA" && !vigencia.closedAt)) {
+  if (existing && !(allowPending && vigencia.status === "LIQUIDADA" && !vigencia.closedAt) && !(allowClosed && isClosed)) {
     throw conflict("Ya existen registros de liquidación para esta vigencia; deben revisarse antes del cierre.");
   }
   const reconciledActivities = recalculateActivityParticipantGains(members, savings, activities);
@@ -429,7 +511,7 @@ export async function loadSettlement(tx, vigenciaId, { allowPending = false, cal
     return raffle.distributions;
   });
   const result = calculateSettlement({
-    members, savings, activities: reconciledActivities, payments, loans, fees, otherDebts, distributions: [...monthly, ...legacyDistributions],
+    members, savings, activities: reconciledActivities, payments, loans, allVigenciaLoans, fees, otherDebts, distributions: [...monthly, ...legacyDistributions],
     rates: vigencia,
     distributionConfig: vigencia.distributionConfig,
     vigencia,
@@ -491,6 +573,9 @@ async function createLiquidationRows(tx, settlement) {
 
 export async function saveProvisionalSettlement(tx, settlement, calculatedById = settlement.calculatedById) {
   if (settlement.blockers.length) throw conflict(settlement.blockers.join(" "));
+  if (settlement.financialReconciliation && !settlement.financialReconciliation.passed) {
+    throw conflict("No se puede liquidar: los totales financieros no coinciden con la conciliación.");
+  }
   if (settlement.vigencia.status !== "ABIERTA") throw conflict("Solo se puede liquidar una vigencia abierta.");
   await createLiquidationRows(tx, { ...settlement, calculatedById });
   const updated = await tx.vigencia.updateMany({
@@ -547,6 +632,9 @@ export async function saveSettlement(tx, settlement, userId, {
   targetStatus = "CERRADA"
 } = {}) {
   if (settlement.blockers.length) throw conflict(settlement.blockers.join(" "));
+  if (settlement.financialReconciliation && !settlement.financialReconciliation.passed) {
+    throw conflict("No se puede cerrar: los totales financieros no coinciden con la conciliación.");
+  }
   const now = new Date();
   for (const item of settlement.items) {
     const fees = settlement.fees.filter((fee) => fee.memberId === item.memberId);
