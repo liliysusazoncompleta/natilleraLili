@@ -246,9 +246,9 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
       <DialogTitle>Ventas: {activity.name}</DialogTitle>
       <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
         {error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retryLoadSales}>Reintentar</Button>}>{error}</Alert>}
-        {isAdmin && activity.vigencia && activity.vigencia.status !== "ABIERTA" && (
+        {isAdmin && !activity.canManageSales && (
           <Alert severity="info">
-            La vigencia {activity.vigencia.year} está cerrada. Registrar, editar o eliminar ventas solo está permitido mientras la vigencia está abierta.
+            La vigencia de esta actividad no está abierta. Registrar, editar o eliminar ventas solo está permitido mientras la vigencia está abierta.
           </Alert>
         )}
         <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 2 }}>
@@ -265,7 +265,7 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
             <Typography variant="h6">{summary.purchaseCount}</Typography>
           </CardContent></Card>
         </Box>
-        {isAdmin && activity.vigencia?.status === "ABIERTA" && (
+        {isAdmin && activity.canManageSales && (
           <Box component="form" onSubmit={saveSale} sx={{ display: "grid", gap: 2 }}>
             <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 2 }}>
             {editing ? <TextField label="Socio comprador" value={name(sales.find((sale) => sale.id === editing)?.member)} disabled /> : <Autocomplete
@@ -323,7 +323,7 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
             )}
           </Box>
         )}
-        {isAdmin && activity.vigencia?.status === "ABIERTA" && (
+        {isAdmin && activity.canManageSales && (
           <Button onClick={() => { setError(""); setCatalogOpen(true); }} sx={{ justifySelf: "start" }}>Administrar productos</Button>
         )}
         {isAdmin && <Typography variant="caption" color="text.secondary">Los ingresos y costos de estas ventas se suman automáticamente a los valores generales de la actividad. No los registre nuevamente en esos campos.</Typography>}
@@ -344,8 +344,8 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
                     <TableCell>{money(sale.amountDue)}</TableCell><TableCell>{money(sale.amountPaid)}</TableCell><TableCell>{money(sale.balance)}</TableCell>
                     <TableCell>
                       <Button size="small" onClick={() => { setPaymentTarget(sale); setPayment({ amount: "", observations: "" }); setEditingPayment(null); }}>Abonos ({sale.payments?.length || 0})</Button>
-                      {activity.vigencia?.status === "ABIERTA" && <Button size="small" onClick={() => editSale(sale)}>Editar</Button>}
-                      {activity.vigencia?.status === "ABIERTA" && <Button size="small" color="error" onClick={() => removeSale(sale)}>Eliminar</Button>}
+                      {activity.canManageSales && <Button size="small" onClick={() => editSale(sale)}>Editar</Button>}
+                      {activity.canManageSales && <Button size="small" color="error" onClick={() => removeSale(sale)}>Eliminar</Button>}
                     </TableCell>
                   </> : <>
                     <TableCell>{sale.date ? formatDateValue(sale.date, { timeZone: "America/Bogota" }) : "—"}</TableCell>
@@ -370,14 +370,14 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
             <Typography variant="subtitle1">{editingPayment ? "Modificar abono" : "Abonos"}: {activePaymentTarget.product} — {name(activePaymentTarget.member)} (saldo {money(activePaymentTarget.balance)})</Typography>
             {activePayments.length ? (
               <Table size="small">
-                <TableHead><TableRow><TableCell>Fecha</TableCell><TableCell>Valor</TableCell><TableCell>Observaciones</TableCell><TableCell>Registró</TableCell>{isAdmin && activity.vigencia?.status === "ABIERTA" && <TableCell>Acciones</TableCell>}</TableRow></TableHead>
+                <TableHead><TableRow><TableCell>Fecha</TableCell><TableCell>Valor</TableCell><TableCell>Observaciones</TableCell><TableCell>Registró</TableCell>{isAdmin && activity.canManageSales && <TableCell>Acciones</TableCell>}</TableRow></TableHead>
                 <TableBody>{activePayments.map((entry) => (
                   <TableRow key={entry.id}>
                     <TableCell>{formatDateValue(entry.paidAt, { timeZone: "America/Bogota" })}</TableCell>
                     <TableCell>{money(entry.amount)}</TableCell>
                     <TableCell>{entry.observations || "Sin observaciones"}</TableCell>
                     <TableCell>{name(entry.recordedBy)}</TableCell>
-                    {isAdmin && activity.vigencia?.status === "ABIERTA" && <TableCell>
+                    {isAdmin && activity.canManageSales && <TableCell>
                       <Button size="small" onClick={() => editPayment(entry)}>Editar</Button>
                       <Button size="small" color="error" disabled={saving} onClick={() => removePayment(entry)}>Eliminar</Button>
                     </TableCell>}
@@ -397,7 +397,7 @@ export default function ActivitySales({ activity, isAdmin, onClose, onChanged })
                 </Box>
               </>
             )}
-            {isAdmin && activity.vigencia?.status === "ABIERTA" && !editingPayment && activePaymentTarget.balance > 0 && <>
+            {isAdmin && activity.canManageSales && !editingPayment && activePaymentTarget.balance > 0 && <>
               <TextField required type="number" label="Valor del abono" inputProps={{ min: 0.01, max: activePaymentTarget.balance, step: "0.01" }} value={payment.amount} onChange={(event) => setPayment({ ...payment, amount: event.target.value })} />
               <TextField label="Observaciones" value={payment.observations} onChange={(event) => setPayment({ ...payment, observations: event.target.value })} />
               <Button type="submit" variant="contained" disabled={saving}>Registrar abono</Button>

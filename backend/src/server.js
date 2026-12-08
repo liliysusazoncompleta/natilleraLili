@@ -29,7 +29,7 @@ import {
   saveSettlement
 } from "./liquidation.js";
 import { allocateInitialSalePayment, calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
-import { activitySalesScope } from "./activity-sales-access.js";
+import { activitySalesScope, canManageActivitySales } from "./activity-sales-access.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
 import { adminOnlyFieldNames, defaultFieldVisibility, filterVisibleFields, roleFieldCatalog, visibleReportColumns } from "./field-permissions.js";
@@ -1950,7 +1950,15 @@ app.get("/api/actividades", requirePermission("actividades", "consultar"), async
         };
       })
     }));
-    res.json({ items: await applyFieldPermissions(req.user.role, "actividades", withBalances), total, page: p.page, pageSize: p.pageSize });
+    const visibleActivities = await applyFieldPermissions(req.user.role, "actividades", withBalances);
+    const itemsWithCapabilities = visibleActivities.map((activity, index) => ({
+      ...activity,
+      ...(req.user.role === "ADMINISTRADOR" && withBalances[index].vigencia
+        ? { vigencia: { ...activity.vigencia, status: withBalances[index].vigencia.status } }
+        : {}),
+      canManageSales: canManageActivitySales(req.user.role, withBalances[index].vigencia?.status)
+    }));
+    res.json({ items: itemsWithCapabilities, total, page: p.page, pageSize: p.pageSize });
   } catch (error) { next(error); }
 });
 
