@@ -8,7 +8,83 @@ import { useAuthStore } from "../store";
 
 const pesos = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 0 });
 const money = (value) => `$ ${pesos.format(Math.round(Number(value) || 0))}`;
+const conceptLabels = {
+  savings: "Ganancias por ahorros",
+  loans: "Ganancias por préstamos",
+  raffles: "Ganancias por rifas",
+  activities: "Ganancias por actividades"
+};
+const methodLabels = {
+  PROPORTIONAL_SAVINGS: "Proporcional al ahorro acumulado",
+  AVERAGE_MONTHLY_BALANCE: "Según saldo promedio mensual",
+  MIXED: "Mixta: solidaria y proporcional",
+  PERMANENCE_POINTS: "Puntos de permanencia",
+  TIME_WEIGHTED_SAVINGS: "Ahorro ponderado por tiempo",
+  HYBRID: "Híbrida: ahorro y cumplimiento",
+  RECORDED_DISTRIBUTIONS: "Conservar reparto de sorteos cerrados"
+};
+const methodHelp = {
+  PROPORTIONAL_SAVINGS: {
+    definition: "Distribuye la bolsa según el ahorro acumulado de cada socio.",
+    objective: "Reconocer el aporte de capital de cada socio.",
+    formula: "Ahorro individual / ahorro total x ganancia del concepto.",
+    example: "Con $1.000.000 de ganancia y participaciones de 1/3 y 2/3, se asignan $333.333 y $666.667.",
+    advantages: "Simple, verificable y consistente con la participación de capital."
+  },
+  AVERAGE_MONTHLY_BALANCE: {
+    definition: "Pondera el saldo acumulado día a día durante la vigencia.",
+    objective: "Favorecer los ahorros mantenidos por más tiempo.",
+    formula: "Promedio de saldos diarios del período; la ganancia se asigna según ese promedio.",
+    example: "Si el saldo promedio de un socio duplica al de otro, recibe el doble de la bolsa proporcional.",
+    advantages: "Considera tanto el monto como el tiempo que permaneció disponible."
+  },
+  MIXED: {
+    definition: "Combina un componente solidario igualitario y otro proporcional al ahorro.",
+    objective: "Balancear participación común y aporte individual.",
+    formula: "Porcentaje solidario / socios elegibles + porcentaje proporcional / ahorro.",
+    example: "40% se divide por igual y 60% se asigna según ahorro.",
+    advantages: "Da una base común sin eliminar el reconocimiento al ahorro."
+  },
+  PERMANENCE_POINTS: {
+    definition: "Asigna puntos combinando antigüedad, períodos con aportes y participación en actividades.",
+    objective: "Reconocer la permanencia y participación observable durante la vigencia.",
+    formula: "Puntos = antigüedad x peso + períodos con aporte x peso + participación en actividades x peso.",
+    example: "Con pesos 40/40/20, cada puntaje normalizado contribuye según su ponderación.",
+    advantages: "Hace visibles los criterios y sus pesos antes de liquidar."
+  },
+  TIME_WEIGHTED_SAVINGS: {
+    definition: "Pondera cada aporte por los días que permaneció en la vigencia.",
+    objective: "Reconocer el capital aportado y su permanencia.",
+    formula: "Suma de cada aporte x días de permanencia; reparto proporcional a ese total.",
+    example: "Un aporte de $100.000 que permanece el doble de tiempo obtiene el doble de peso.",
+    advantages: "Combina de forma directa valor y permanencia de cada aporte."
+  },
+  HYBRID: {
+    definition: "Combina la participación según ahorro con la regularidad de aportes por período.",
+    objective: "Reconocer capital y continuidad de aportes.",
+    formula: "Porcentaje de ahorro + porcentaje de períodos de recaudo con al menos un aporte.",
+    example: "80% se distribuye por ahorro y 20% por cumplimiento de períodos.",
+    advantages: "Usa dos criterios cuantificables y permite ajustar sus pesos."
+  },
+  RECORDED_DISTRIBUTIONS: {
+    definition: "Conserva las distribuciones ya guardadas al cerrar cada sorteo.",
+    objective: "Mantener los premios y comisiones históricos sin recalcularlos.",
+    formula: "Se suma el valor ya registrado para cada destinatario.",
+    example: "Un premio cerrado permanece asignado al ganador registrado.",
+    advantages: "Preserva el resultado auditado de cada sorteo."
+  }
+};
+const liquidationConcepts = ["savings", "loans", "raffles", "activities"];
+const methodOptions = Object.entries(methodLabels).filter(([method]) => method !== "RECORDED_DISTRIBUTIONS");
+const percentagesTotal100 = (values) => values.every((value) => Number.isFinite(Number(value)))
+  && values.reduce((sum, value) => sum + Math.round(Number(value) * 100), 0) === 10_000;
 const previewGroups = [
+  { label: "Indicadores de distribución", columns: [
+    ["averageMonthlyBalance", "Saldo promedio mensual"], ["seniorityPoints", "Puntos de antigüedad"],
+    ["contributionPoints", "Cumplimiento de aportes"], ["participationPoints", "Participación en actividades"],
+    ["savingsParticipationPercent", "% de ganancias de ahorros"], ["loanParticipationPercent", "% de ganancias de préstamos"], ["activityParticipationPercent", "% de ganancias de actividades"],
+    ["raffleParticipationPercent", "% de distribuciones de rifas"]
+  ] },
   { label: "Ganancias y ahorros", columns: [
     ["savings", "Ahorros"], ["activityGain", "Ganancia de actividades"], ["loanGain", "Ganancia de préstamos"],
     ["raffleGain", "Ganancia de rifas"], ["adminCommission", "Comisión administrativa"], ["totalGain", "Total ganancia"]
@@ -54,11 +130,29 @@ export default function Liquidations() {
   const [confirm, setConfirm] = useState(false);
   const [reopenConfirm, setReopenConfirm] = useState(false);
   const [reopenReason, setReopenReason] = useState("");
+  const [liquidationConfig, setLiquidationConfig] = useState({ version: 1, concepts: {} });
+  const [savedLiquidationConfig, setSavedLiquidationConfig] = useState({ version: 1, concepts: {} });
+  const [configEditable, setConfigEditable] = useState(false);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [configLoading, setConfigLoading] = useState(false);
+  const [configSaving, setConfigSaving] = useState(false);
   const [downloading, setDownloading] = useState("");
   const [refresh, setRefresh] = useState(0);
   const selectedVigencia = vigencias.find((vigencia) => vigencia.id === vigenciaId);
   const isPendingApproval = selectedVigencia?.status === "LIQUIDADA" && !selectedVigencia.closedAt;
   const isClosed = selectedVigencia?.status === "CERRADA" || (selectedVigencia?.status === "LIQUIDADA" && Boolean(selectedVigencia.closedAt));
+  const configChanged = JSON.stringify(liquidationConfig) !== JSON.stringify(savedLiquidationConfig);
+  const configCanSave = liquidationConcepts.every((concept) => {
+    const item = liquidationConfig.concepts[concept];
+    if (!item) return false;
+    if (item.method === "MIXED") return percentagesTotal100([item.solidarityPercent, item.proportionalPercent]);
+    if (item.method === "HYBRID") return percentagesTotal100([item.savingsPercent, item.compliancePercent]);
+    if (item.method === "PERMANENCE_POINTS") {
+      const weights = item.weights || {};
+      return percentagesTotal100([weights.seniority, weights.contributions, weights.participation]);
+    }
+    return true;
+  });
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -75,6 +169,78 @@ export default function Liquidations() {
       .catch((err) => setError(err.response?.data?.error || "No fue posible consultar las liquidaciones"));
   }, [isAdmin, vigenciaId, page, refresh]);
 
+  useEffect(() => {
+    if (!isAdmin || !vigenciaId) return undefined;
+    let active = true;
+    setConfigLoading(true);
+    api.get(`/liquidaciones/${vigenciaId}/configuracion`)
+      .then(({ data }) => {
+        if (!active) return;
+        setLiquidationConfig(data.config);
+        setSavedLiquidationConfig(data.config);
+        setConfigEditable(data.editable);
+      })
+      .catch((err) => {
+        if (active) setError(err.response?.data?.error || "No fue posible consultar la configuración de liquidación");
+      })
+      .finally(() => { if (active) setConfigLoading(false); });
+    return () => { active = false; };
+  }, [isAdmin, vigenciaId, refresh]);
+
+  function updateConcept(concept, field, value) {
+    setPreview(null);
+    setLiquidationConfig((current) => ({
+      ...current,
+      concepts: {
+        ...current.concepts,
+        [concept]: { ...current.concepts[concept], [field]: value }
+      }
+    }));
+  }
+
+  function changeMethod(concept, method) {
+    const defaults = method === "MIXED"
+      ? { method, solidarityPercent: 40, proportionalPercent: 60 }
+      : method === "HYBRID"
+        ? { method, savingsPercent: 80, compliancePercent: 20 }
+        : method === "PERMANENCE_POINTS"
+          ? { method, weights: { seniority: 40, contributions: 40, participation: 20 } }
+          : { method };
+    setPreview(null);
+    setLiquidationConfig((current) => ({
+      ...current,
+      concepts: { ...current.concepts, [concept]: defaults }
+    }));
+  }
+
+  function cancelConfig() {
+    setLiquidationConfig(savedLiquidationConfig);
+    setConfigOpen(false);
+  }
+
+  async function saveLiquidationConfig({ calculatePreview = false } = {}) {
+    if (!configChanged) {
+      setConfigOpen(false);
+      if (calculatePreview) await loadPreview();
+      return;
+    }
+    setConfigSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const { data } = await api.put(`/liquidaciones/${vigenciaId}/configuracion`, { config: liquidationConfig });
+      setLiquidationConfig(data.config);
+      setSavedLiquidationConfig(data.config);
+      setConfigEditable(true);
+      setConfigOpen(false);
+      setPreview(null);
+      if (calculatePreview) await loadPreview();
+      else setMessage(`✅ ${data.message}`);
+    } catch (err) {
+      setError(err.response?.data?.error || "No fue posible guardar la configuración de liquidación");
+    } finally { setConfigSaving(false); }
+  }
+
   async function loadPreview() {
     setBusy(true);
     setError("");
@@ -83,9 +249,17 @@ export default function Liquidations() {
     try {
       const { data } = await api.get(`/liquidaciones/${vigenciaId}/preview`);
       setPreview(data);
+      setMessage("✅ Vista previa de liquidación generada correctamente.");
     } catch (err) {
       setError(err.response?.data?.error || "No fue posible calcular la vista previa");
     } finally { setBusy(false); }
+  }
+
+  function requestPreview() {
+    setError("");
+    setMessage("");
+    if (configEditable) setConfigOpen(true);
+    else loadPreview();
   }
 
   async function liquidateVigencia() {
@@ -95,7 +269,7 @@ export default function Liquidations() {
     try {
       const { data } = await api.post(`/liquidaciones/${vigenciaId}`, { fingerprint: preview.fingerprint });
       setPreview(data);
-      setMessage("Liquidación generada. La vigencia permanece pendiente de aprobación; todavía no se han aplicado los movimientos contables.");
+      setMessage(`✅ Liquidación generada correctamente para la vigencia seleccionada. La vigencia ${selectedVigencia?.year} queda pendiente de aprobación; aún no se aplican movimientos contables.`);
       setRefresh((value) => value + 1);
     } catch (err) {
       setPreview(null);
@@ -157,6 +331,8 @@ export default function Liquidations() {
 
   const historyColumns = historyGroups.flatMap((group) => group.columns)
     .filter(([key]) => Object.hasOwn(history.totals || {}, key) || history.items.some((item) => Object.hasOwn(item, key)));
+  const percentageFields = new Set(["loanParticipationPercent", "activityParticipationPercent", "raffleParticipationPercent"]);
+  const pointFields = new Set(["seniorityPoints", "contributionPoints", "participationPoints"]);
 
   return <Box>
     <Typography variant="h4" sx={{ mb: 2 }}>Liquidaciones</Typography>
@@ -171,7 +347,12 @@ export default function Liquidations() {
             {vigencia.year} — {vigencia.status === "LIQUIDADA" ? (vigencia.closedAt ? "CERRADA" : "PENDIENTE DE APROBACIÓN") : vigencia.status}
           </MenuItem>)}
         </TextField>
-        <Button variant="outlined" disabled={!vigenciaId || busy || isClosed} onClick={loadPreview}>Calcular vista previa</Button>
+        {selectedVigencia?.status === "ABIERTA" && <Button
+          variant="outlined"
+          disabled={!vigenciaId || busy || configLoading || !configEditable}
+          onClick={() => setConfigOpen(true)}
+        >Configuración de liquidación de ganancias</Button>}
+        <Button variant="outlined" disabled={!vigenciaId || busy || isClosed || configLoading} onClick={requestPreview}>Calcular vista previa</Button>
         {isPendingApproval && <Button variant="outlined" color="warning" disabled={busy} onClick={() => setReopenConfirm(true)}>
           Reabrir liquidación
         </Button>}
@@ -193,6 +374,16 @@ export default function Liquidations() {
         {preview.notices.map((notice) => <Alert key={notice} severity="warning" sx={{ mb: 1 }}>{notice}</Alert>)}
         {preview.blockers.map((blocker) => <Alert key={blocker} severity="error" sx={{ mb: 1 }}>{blocker}</Alert>)}
         <Typography variant="h6" sx={{ my: 2 }}>Vista previa de {preview.vigencia.year}</Typography>
+        {preview.distributionDetails?.concepts && <Card variant="outlined" sx={{ p: 2, mb: 2 }}>
+          <Typography variant="subtitle1" sx={{ mb: 1 }}>Métodos aplicados a esta vista previa</Typography>
+          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1 }}>
+            {Object.entries(preview.distributionDetails.concepts).map(([concept, details]) => (
+              <Typography variant="body2" key={concept}>
+                <strong>{conceptLabels[concept] || concept}:</strong> {methodLabels[details.method] || details.method} · Bolsa {money(details.total)}
+              </Typography>
+            ))}
+          </Box>
+        </Card>}
         <Card sx={{ overflowX: "auto" }}>
           <Table size="small">
             <TableHead>
@@ -204,16 +395,23 @@ export default function Liquidations() {
             </TableHead>
             <TableBody>{preview.items.map((item) => <TableRow key={item.memberId}>
               <TableCell>{item.member.firstName} {item.member.lastName}</TableCell>
-              {previewColumns.map(([key]) => <TableCell key={key} align="right" sx={key.startsWith("total") || key === "finalAmount" ? { fontWeight: 700 } : undefined}>{money(item[key])}</TableCell>)}
+              {previewColumns.map(([key]) => <TableCell key={key} align="right" sx={key.startsWith("total") || key === "finalAmount" ? { fontWeight: 700 } : undefined}>
+                {percentageFields.has(key) ? `${item[key] || "0.00"}%` : pointFields.has(key) ? `${item[key] || "0.00"} pts` : money(item[key])}
+              </TableCell>)}
             </TableRow>)}
               <TableRow sx={{ "& td": { fontWeight: 700, borderTop: 2, backgroundColor: "action.hover" } }}>
                 <TableCell>Totales generales</TableCell>
-                {previewColumns.map(([key]) => <TableCell key={key} align="right">{money(preview.items.reduce((sum, item) => sum + Number(item[key] || 0), 0))}</TableCell>)}
+                {previewColumns.map(([key]) => <TableCell key={key} align="right">
+                  {percentageFields.has(key) || pointFields.has(key) ? "—" : money(preview.items.reduce((sum, item) => sum + Number(item[key] || 0), 0))}
+                </TableCell>)}
               </TableRow>
             </TableBody>
           </Table>
         </Card>
         <Alert severity="info" sx={{ mb: 2 }}>{preview.commissionNote}</Alert>
+        {preview.distributionDetails && <Typography variant="caption" color="text.secondary" display="block">
+          Vista previa calculada: {new Date(preview.distributionDetails.calculatedAt).toLocaleString("es-CO")} · La configuración queda guardada como parte del histórico al generar la liquidación.
+        </Typography>}
         <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", my: 2 }}>
           <Button variant="outlined" disabled={Boolean(downloading)} onClick={() => downloadPreview("pdf")}>
             {downloading === "pdf" ? "Preparando PDF..." : "Descargar vista previa PDF"}
@@ -235,6 +433,7 @@ export default function Liquidations() {
         <TableRow>
           <TableCell rowSpan={2}>Vigencia</TableCell>
           {isAdmin && <TableCell rowSpan={2}>Socio</TableCell>}
+          {isAdmin && <TableCell rowSpan={2}>Métodos y cálculo</TableCell>}
           {historyGroups.map((group) => {
             const columnsInGroup = group.columns.filter(([key]) => historyColumns.some(([visibleKey]) => key === visibleKey));
             return columnsInGroup.length
@@ -248,23 +447,100 @@ export default function Liquidations() {
       <TableBody>{history.items.map((item) => <TableRow key={item.id}>
         <TableCell>{item.vigencia?.year || "—"}</TableCell>
         {isAdmin && <TableCell>{item.member ? `${item.member.firstName} ${item.member.lastName}` : "—"}</TableCell>}
+        {isAdmin && <TableCell>
+          {item.distributionConfigSnapshot?.concepts
+            ? Object.entries(item.distributionConfigSnapshot.concepts).map(([concept, settings]) => `${conceptLabels[concept] || concept}: ${methodLabels[settings.method] || settings.method}`).join(" · ")
+            : "Histórico sin configuración"}
+          {item.calculatedAt && <Typography variant="caption" display="block">Calculada: {new Date(item.calculatedAt).toLocaleString("es-CO")}</Typography>}
+        </TableCell>}
         {historyColumns.map(([key]) => <TableCell key={key} align="right">
           {key === "totalPendingPayable" && item[key] == null ? "No disponible" : Object.hasOwn(item, key) ? money(item[key]) : "—"}
         </TableCell>)}
         <TableCell>{item.commissionNote || "Sin detalle histórico"}</TableCell>
       </TableRow>)}
       {history.items.length > 0 && <TableRow sx={{ "& td": { fontWeight: 700, borderTop: 2 } }}>
-        <TableCell colSpan={isAdmin ? 2 : 1}>Total por concepto</TableCell>
+        <TableCell colSpan={isAdmin ? 3 : 1}>Total por concepto</TableCell>
         {historyColumns.map(([key]) => <TableCell key={key} align="right">
           {key === "totalPendingPayable" && history.totals?.[key] == null ? "No disponible" : Object.hasOwn(history.totals || {}, key) ? money(history.totals[key]) : "—"}
         </TableCell>)}
         <TableCell />
       </TableRow>}
-      {!history.items.length && <TableRow><TableCell colSpan={historyColumns.length + (isAdmin ? 3 : 2)}>No hay liquidaciones registradas.</TableCell></TableRow>}
+      {!history.items.length && <TableRow><TableCell colSpan={historyColumns.length + (isAdmin ? 4 : 2)}>No hay liquidaciones registradas.</TableCell></TableRow>}
       </TableBody>
     </Table>
       <TablePagination component="div" count={history.total} page={page} rowsPerPage={20} rowsPerPageOptions={[20]} onPageChange={(_, value) => setPage(value)} labelDisplayedRows={({ from, to, count }) => `${from}–${to} de ${count}`} />
     </Card>
+    <Dialog open={configOpen} onClose={() => !configSaving && cancelConfig()} fullWidth maxWidth="lg">
+      <DialogTitle>Configuración de Liquidación de Ganancias</DialogTitle>
+      <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
+        <Alert severity="info">
+          La configuración solo aplica a esta vigencia abierta. Los intereses netos se registran como ganancias por préstamos; las ganancias por ahorros no tienen una fuente independiente y no crearán valores. Las rifas conservan los pagos ya distribuidos al cerrar cada sorteo.
+        </Alert>
+        {liquidationConcepts.map((concept) => {
+          const settings = liquidationConfig.concepts[concept] || { method: "PROPORTIONAL_SAVINGS" };
+          const help = methodHelp[settings.method];
+          return <Card variant="outlined" key={concept}>
+            <CardContent sx={{ display: "grid", gap: 1.5 }}>
+              <Typography variant="h6">{conceptLabels[concept]}</Typography>
+              {concept === "raffles" ? (
+                <TextField select label="Método de liquidación" value="RECORDED_DISTRIBUTIONS" disabled>
+                  <MenuItem value="RECORDED_DISTRIBUTIONS">{methodLabels.RECORDED_DISTRIBUTIONS}</MenuItem>
+                </TextField>
+              ) : (
+                <TextField select label="Método de liquidación" value={settings.method} onChange={(event) => changeMethod(concept, event.target.value)}>
+                  {methodOptions.map(([method, label]) => <MenuItem key={method} value={method}>{label}</MenuItem>)}
+                </TextField>
+              )}
+              {settings.method === "MIXED" && <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 2 }}>
+                <TextField type="number" label="Porcentaje solidario" inputProps={{ min: 0, max: 100, step: "0.01" }} value={settings.solidarityPercent ?? ""} onChange={(event) => updateConcept(concept, "solidarityPercent", event.target.value === "" ? "" : Number(event.target.value))} />
+                <TextField type="number" label="Porcentaje proporcional al ahorro" inputProps={{ min: 0, max: 100, step: "0.01" }} value={settings.proportionalPercent ?? ""} onChange={(event) => updateConcept(concept, "proportionalPercent", event.target.value === "" ? "" : Number(event.target.value))} />
+                <Typography variant="caption" color={percentagesTotal100([settings.solidarityPercent, settings.proportionalPercent]) ? "text.secondary" : "error"}>
+                  La suma debe ser exactamente 100%.
+                </Typography>
+              </Box>}
+              {settings.method === "HYBRID" && <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 2 }}>
+                <TextField type="number" label="Porcentaje según ahorro" inputProps={{ min: 0, max: 100, step: "0.01" }} value={settings.savingsPercent ?? ""} onChange={(event) => updateConcept(concept, "savingsPercent", event.target.value === "" ? "" : Number(event.target.value))} />
+                <TextField type="number" label="Porcentaje según cumplimiento" inputProps={{ min: 0, max: 100, step: "0.01" }} value={settings.compliancePercent ?? ""} onChange={(event) => updateConcept(concept, "compliancePercent", event.target.value === "" ? "" : Number(event.target.value))} />
+                <Typography variant="caption" color={percentagesTotal100([settings.savingsPercent, settings.compliancePercent]) ? "text.secondary" : "error"}>
+                  La suma debe ser exactamente 100%.
+                </Typography>
+              </Box>}
+              {settings.method === "PERMANENCE_POINTS" && <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(3, 1fr)" }, gap: 2 }}>
+                {[["seniority", "Antigüedad"], ["contributions", "Aportes por período"], ["participation", "Participación en actividades"]].map(([key, label]) => (
+                  <TextField key={key} type="number" label={`Peso: ${label}`} inputProps={{ min: 0, max: 100, step: "0.01" }} value={settings.weights?.[key] ?? ""} onChange={(event) => setLiquidationConfig((current) => ({
+                    ...current,
+                    concepts: { ...current.concepts, [concept]: { ...current.concepts[concept], weights: { ...current.concepts[concept].weights, [key]: event.target.value === "" ? "" : Number(event.target.value) } } }
+                  }))} />
+                ))}
+                <Typography variant="caption" color={percentagesTotal100(Object.values(settings.weights || {})) ? "text.secondary" : "error"}>
+                  La suma de ponderaciones debe ser exactamente 100%.
+                </Typography>
+              </Box>}
+              {concept === "savings" && <Alert severity="warning">Actualmente no hay un concepto independiente de rentabilidad del ahorro. Esta configuración queda guardada para una fuente futura; el capital ahorrado no se trata como ganancia.</Alert>}
+              {concept === "loans" && <Alert severity="info">La bolsa corresponde a intereses netos disponibles, después de la comisión configurada. La fórmula de cumplimiento usa períodos de recaudo con al menos un aporte registrado.</Alert>}
+              {concept === "activities" && <Alert severity="info">La distribución se limita a socios con ganancias de participación registradas en actividades.</Alert>}
+              {help && <Box sx={{ borderLeft: 3, borderColor: "primary.main", pl: 1.5, display: "grid", gap: 0.5 }}>
+                <Typography variant="subtitle2">Ayuda del método</Typography>
+                <Typography variant="body2"><strong>Definición:</strong> {help.definition}</Typography>
+                <Typography variant="body2"><strong>Objetivo:</strong> {help.objective}</Typography>
+                <Typography variant="body2"><strong>Fórmula:</strong> {help.formula}</Typography>
+                <Typography variant="body2"><strong>Ejemplo:</strong> {help.example}</Typography>
+                <Typography variant="body2"><strong>Ventajas:</strong> {help.advantages}</Typography>
+              </Box>}
+            </CardContent>
+          </Card>;
+        })}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={cancelConfig} disabled={configSaving}>Cancelar</Button>
+        <Button variant="outlined" onClick={() => saveLiquidationConfig()} disabled={!configEditable || !configCanSave || !configChanged || configSaving}>
+          {configSaving ? "Guardando..." : "Guardar configuración"}
+        </Button>
+        <Button variant="contained" onClick={() => saveLiquidationConfig({ calculatePreview: true })} disabled={!configCanSave || configSaving}>
+          {configSaving ? "Calculando..." : "Guardar y calcular vista previa"}
+        </Button>
+      </DialogActions>
+    </Dialog>
     <Dialog open={confirm} onClose={() => setConfirm(false)}>
       <DialogTitle>{isPendingApproval ? "¿Está seguro de cerrar la vigencia?" : "Confirmar liquidación"}</DialogTitle>
       <DialogContent>{isPendingApproval

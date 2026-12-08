@@ -18,6 +18,21 @@ test("catalogs functional fields without audit, security or technical attributes
   assert.equal(roleFieldCatalog.usuarios.includes("lastLoginAt"), false);
 });
 
+test("preserves raffle projection fields used by the monthly draws screen", () => {
+  const projection = {
+    collectedAmount: "100.00",
+    adminCommission: "3.00",
+    winnerAmount: "97.00",
+    noWinnerAmount: "97.00",
+    eligibleCount: 2,
+    noWinnerShares: [{ memberId: "member-1", type: "SOCIO", amount: "48.50" }]
+  };
+  const response = filterVisibleFields("ADMINISTRADOR", "rifas", { projection });
+  const filteredProjection = filterVisibleFields("ADMINISTRADOR", "rifas", response.projection);
+
+  assert.deepEqual(filteredProjection, projection);
+});
+
 test("applies explicit visibility settings and excludes unknown technical fields", () => {
   const filtered = filterVisibleFields("SOCIO", "ahorros", {
     id: "saving-1", date: new Date("2026-01-01"), amount: 100, observation: "aporte",
@@ -36,6 +51,17 @@ test("never exposes administrative earnings to non-administrator roles", () => {
   }
   assert.equal(defaultFieldVisibility("SOCIO", "socios", "phone"), false);
   assert.equal(defaultFieldVisibility("ADMINISTRADOR", "socios", "phone"), true);
+});
+
+test("keeps distribution audit metadata restricted to administrators", () => {
+  const record = {
+    id: "l", finalAmount: "100.00", distributionConfigSnapshot: { version: 1 },
+    distributionDetails: { method: "HYBRID" }, calculatedAt: new Date(), calculatedById: "user-1"
+  };
+  const memberView = filterVisibleFields("SOCIO", "liquidaciones", record);
+  assert.deepEqual(memberView, { id: "l", finalAmount: "100.00" });
+  const adminView = filterVisibleFields("ADMINISTRADOR", "liquidaciones", record);
+  assert.equal(adminView.distributionConfigSnapshot.version, 1);
 });
 
 test("omits administrative commission columns from non-admin report exports", () => {

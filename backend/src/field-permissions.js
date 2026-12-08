@@ -30,7 +30,8 @@ export const roleFieldCatalog = Object.freeze({
   rifas: [
     "date", "winningNumber", "winner", "prize", "distributions", "month", "drawAt", "finalizedAt",
     "monthlyAmount", "programMonthlyAmount", "vigencia", "hasWinner", "winnerCount", "winners",
-    "winnerMemberId", "collectedAmount", "adminCommission", "projection", "entries", "program",
+    "winnerMemberId", "collectedAmount", "adminCommission", "projection", "winnerAmount",
+    "noWinnerAmount", "eligibleCount", "noWinnerShares", "entries", "program",
     "paidAt", "discountedAt", "annulledAt", "discountedAmount", "status", "eligible", "amount", "member", "type"
   ],
   deudas: [
@@ -43,7 +44,8 @@ export const roleFieldCatalog = Object.freeze({
   liquidaciones: [
     "savings", "activityGain", "loanGain", "raffleGain", "adminCommission", "raffleCommission",
     "annualCommission", "activityCommission", "loanCommission", "gananciasAdministradores", "commissionNote", "raffleFeesDiscounted",
-    "debtsDiscounted", "totalGain", "totalDiscountsApplied", "totalPendingPayable", "finalAmount", "member", "vigencia"
+    "debtsDiscounted", "totalGain", "totalDiscountsApplied", "totalPendingPayable", "finalAmount", "member", "vigencia",
+    "distributionConfigSnapshot", "distributionDetails", "calculatedAt", "calculatedById"
   ],
   vigencias: [
     "year", "status", "startDate", "closedAt", "collectionFrequencyDays", "lastPaymentDate",
@@ -69,7 +71,8 @@ export const roleFieldCatalog = Object.freeze({
 export const adminOnlyFieldNames = new Set([
   "adminCommission", "raffleCommission", "annualCommission", "activityCommission",
   "loanCommission", "commissionNote", "comisionAdministrativa", "gananciasAdministradores", "gananciaAdministrador",
-  "utilidadAdministrador", "gananciasDeAdministradores", "utilidadesAdministradores"
+  "utilidadAdministrador", "gananciasDeAdministradores", "utilidadesAdministradores", "distributionConfigSnapshot",
+  "distributionDetails", "calculatedAt", "calculatedById"
 ]);
 
 const privateMemberFields = new Set(["document", "phone", "address", "email"]);

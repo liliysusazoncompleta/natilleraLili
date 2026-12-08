@@ -8,12 +8,98 @@ import {
   saveProvisionalSettlement,
   saveSettlement
 } from "./liquidation.js";
+import {
+  calculateConceptShares,
+  calculateDistributionMetrics,
+  normalizeLiquidationConfig
+} from "./liquidation-distribution.js";
 
 const member = (id, role = "SOCIO", userId = null) => ({ id, role, userId, vigenciaId: "v", firstName: id, lastName: "", document: id });
 const base = () => ({
   members: [member("a", "ADMINISTRADOR", "admin"), member("b")],
   savings: [{ memberId: "a", amount: "100.00" }, { memberId: "b", amount: "100.00" }],
   activities: [], payments: [], loans: [], fees: [], distributions: [], otherDebts: []
+});
+
+test("valida métodos configurables y porcentajes exactos por concepto", () => {
+  const config = normalizeLiquidationConfig({
+    concepts: {
+      savings: { method: "MIXED", solidarityPercent: 40, proportionalPercent: 60 },
+      loans: { method: "HYBRID", savingsPercent: 80, compliancePercent: 20 },
+      raffles: { method: "RECORDED_DISTRIBUTIONS" },
+      activities: {
+        method: "PERMANENCE_POINTS",
+        weights: { seniority: 40, contributions: 40, participation: 20 }
+      }
+    }
+  });
+  assert.equal(config.concepts.savings.solidarityPercent, 40);
+  assert.equal(config.concepts.loans.compliancePercent, 20);
+  assert.equal(config.concepts.raffles.method, "RECORDED_DISTRIBUTIONS");
+  assert.throws(() => normalizeLiquidationConfig({
+    concepts: { savings: { method: "MIXED", solidarityPercent: 40, proportionalPercent: 50 } }
+  }), /exactamente 100/);
+  assert.throws(() => normalizeLiquidationConfig({
+    concepts: { activities: { method: "PERMANENCE_POINTS", weights: { seniority: 40, contributions: 40, participation: 10 } } }
+  }), /exactamente 100/);
+});
+
+test("distribuye partes mixtas sin perder centavos y según socios elegibles", () => {
+  const amounts = calculateConceptShares(10_000, {
+    method: "MIXED", solidarityPercent: 40, proportionalPercent: 60
+  }, { savings: [10_000, 30_000, 0] }, [0, 1]);
+
+  assert.deepEqual(amounts, [3_500, 6_500, 0]);
+  assert.equal(amounts.reduce((sum, amount) => sum + amount, 0), 10_000);
+});
+
+test("aplica saldo promedio, ahorro ponderado, puntos e híbrido", () => {
+  const metrics = {
+    savings: [10_000, 30_000],
+    averageMonthlyBalance: [30_000, 10_000],
+    timeWeightedSavings: [20_000n, 10_000n],
+    seniorityPoints: [10_000, 0],
+    contributionPoints: [0, 10_000],
+    participationPoints: [5_000, 5_000],
+    compliancePoints: [0, 10_000]
+  };
+  assert.deepEqual(calculateConceptShares(10_000, { method: "AVERAGE_MONTHLY_BALANCE" }, metrics, [0, 1]), [7_500, 2_500]);
+  assert.deepEqual(calculateConceptShares(10_000, { method: "TIME_WEIGHTED_SAVINGS" }, metrics, [0, 1]), [6_667, 3_333]);
+  assert.deepEqual(calculateConceptShares(10_000, {
+    method: "PERMANENCE_POINTS", weights: { seniority: 50, contributions: 50, participation: 0 }
+  }, metrics, [0, 1]), [5_000, 5_000]);
+  assert.deepEqual(calculateConceptShares(10_000, {
+    method: "HYBRID", savingsPercent: 70, compliancePercent: 30
+  }, metrics, [0, 1]), [1_750, 8_250]);
+});
+
+test("calcula saldo promedio, permanencia, aportes por período y participación", () => {
+  const metrics = calculateDistributionMetrics({
+    members: [
+      { id: "a", joinedAt: new Date("2026-01-01T00:00:00.000Z") },
+      { id: "b", joinedAt: new Date("2026-01-01T00:00:00.000Z") }
+    ],
+    savings: [
+      { memberId: "a", amount: "100.00", date: new Date("2026-01-01T00:00:00.000Z") },
+      { memberId: "b", amount: "100.00", date: new Date("2026-01-16T00:00:00.000Z") }
+    ],
+    activities: [{ id: "activity-1", date: new Date("2026-01-20T00:00:00.000Z"), participants: [{ memberId: "a" }] }],
+    vigencia: {
+      startDate: new Date("2026-01-01T00:00:00.000Z"),
+      lastPaymentDate: new Date("2026-01-31T00:00:00.000Z"),
+      collectionFrequencyDays: 15
+    },
+    asOf: new Date("2026-01-31T00:00:00.000Z")
+  });
+
+  assert.equal(metrics.averageMonthlyBalance[0], 10_000);
+  assert.equal(metrics.averageMonthlyBalance[1], 5_161);
+  assert.equal(metrics.timeWeightedSavings[0], 310_000n);
+  assert.equal(metrics.timeWeightedSavings[1], 160_000n);
+  assert.equal(metrics.seniorityPoints[0], 10_000);
+  assert.equal(metrics.contributionPoints[0], 3_333);
+  assert.equal(metrics.participationPoints[0], 10_000);
+  assert.equal(metrics.participationPoints[1], 0);
 });
 
 test("reparte sin crear dinero y suma premios, reparto y comisión mensual a sus destinatarios", () => {
@@ -115,6 +201,8 @@ test("registra los pagos automáticos de actividades y ventas con el usuario liq
   await saveSettlement(tx, {
     blockers: [],
     vigencia: { id: "v", year: 2026, status: "ABIERTA" },
+    distributionConfig: { version: 1, concepts: { loans: { method: "HYBRID" } } },
+    distributionDetails: { version: 1, calculatedAt: "2026-12-07T12:00:00.000Z" },
     fees: [],
     loans: [],
     items: [{
@@ -151,6 +239,9 @@ test("registra los pagos automáticos de actividades y ventas con el usuario liq
   assert.equal(savedLiquidation.totalGain, "0.00");
   assert.equal(savedLiquidation.totalDiscountsApplied, "20.00");
   assert.equal(savedLiquidation.totalPendingPayable, "0.00");
+  assert.equal(savedLiquidation.distributionConfigSnapshot.concepts.loans.method, "HYBRID");
+  assert.equal(savedLiquidation.calculatedAt.toISOString(), "2026-12-07T12:00:00.000Z");
+  assert.equal(savedLiquidation.calculatedById, "admin-user");
 });
 
 test("incluye y reparte en el cierre los intereses descontados, con descuentos de rifa primero", () => {
@@ -165,6 +256,22 @@ test("incluye y reparte en el cierre los intereses descontados, con descuentos d
   assert.equal(result.items[0].loanPayments[0].interest, 1000);
   assert.equal(result.collectedInterest, "10.00");
   assert.equal(result.items[0].adminCommission, "0.30");
+});
+
+test("aplica la configuración mixta a las ganancias netas de préstamos", () => {
+  const data = base();
+  data.savings = [{ memberId: "a", amount: "100.00" }, { memberId: "b", amount: "300.00" }];
+  data.payments = [{ interest: "100.00" }];
+  const result = calculateSettlement({
+    ...data,
+    rates: { activityCommissionPercent: 0, loanCommissionPercent: 0, raffleCommissionPercent: 0 },
+    distributionConfig: normalizeLiquidationConfig({
+      concepts: { loans: { method: "MIXED", solidarityPercent: 40, proportionalPercent: 60 } }
+    })
+  });
+
+  assert.equal(result.items[0].loanGain, "35.00");
+  assert.equal(result.items[1].loanGain, "65.00");
 });
 
 test("informa deuda sin cubrir y distribuye centavos sin pérdida", () => {
@@ -258,6 +365,8 @@ test("la vista previa detecta cambios y advierte sorteos abiertos sin bloquearlo
     liquidation: { count: async () => 0 }
   };
   const before = await loadSettlement(tx, "v");
+  const repeated = await loadSettlement(tx, "v");
+  assert.equal(before.fingerprint, repeated.fingerprint);
   data.savings[0].amount = "101.00";
   const after = await loadSettlement(tx, "v");
   assert.notEqual(before.fingerprint, after.fingerprint);
@@ -271,15 +380,23 @@ test("guarda una liquidación pendiente sin aplicar pagos ni cerrar la vigencia"
     liquidation: { create: async ({ data }) => calls.push({ type: "liquidation", data }) },
     vigencia: { updateMany: async (args) => { calls.push({ type: "vigencia", ...args }); return { count: 1 }; } }
   };
+  const distributionConfig = { version: 1, concepts: { loans: { method: "HYBRID", savingsPercent: 80, compliancePercent: 20 } } };
+  const distributionDetails = { version: 1, calculatedAt: "2026-12-07T12:00:00.000Z", concepts: { loans: { total: "10.00" } } };
   await saveProvisionalSettlement(tx, {
     blockers: [],
     vigencia: { id: "v", status: "ABIERTA" },
     commissionNote: "Nota",
+    distributionConfig, distributionDetails, calculatedById: "admin-user",
     items: [{ memberId: "m", savings: "100.00", activityGain: "0.00", loanGain: "0.00", raffleGain: "0.00",
       adminCommission: "0.00", raffleFeesDiscounted: "0.00", debtsDiscounted: "0.00", finalAmount: "100.00",
-      roleSnapshot: "SOCIO", totalGain: "0.00", totalDiscountsApplied: "0.00", totalPendingPayable: "0.00" }]
+      roleSnapshot: "SOCIO", totalGain: "0.00", totalDiscountsApplied: "0.00", totalPendingPayable: "0.00",
+      distributionDetails: { averageMonthlyBalance: "100.00", distributionShares: { loans: "100.00" } } }]
   });
   assert.equal(calls[0].type, "liquidation");
+  assert.deepEqual(calls[0].data.distributionConfigSnapshot, distributionConfig);
+  assert.deepEqual(calls[0].data.distributionDetails, { averageMonthlyBalance: "100.00", distributionShares: { loans: "100.00" } });
+  assert.equal(calls[0].data.calculatedAt.toISOString(), distributionDetails.calculatedAt);
+  assert.equal(calls[0].data.calculatedById, "admin-user");
   assert.equal(calls[1].type, "vigencia");
   assert.deepEqual(calls[1].data, { status: "LIQUIDADA", closedAt: null });
   assert.deepEqual(calls[1].where, { id: "v", status: "ABIERTA", closedAt: null });
@@ -297,6 +414,11 @@ test("solo cierra cuando los valores provisionales coinciden con los saldos actu
   }));
   assert.equal(assertSettlementMatches(records, settlement), true);
   assert.throws(() => assertSettlementMatches(records.slice(1), settlement), /incompleta/);
+  const changedConfigRecords = records.map((record) => ({
+    ...record,
+    distributionConfigSnapshot: { version: 1, concepts: { loans: { method: "HYBRID" } } }
+  }));
+  assert.throws(() => assertSettlementMatches(changedConfigRecords, settlement), /configuración de distribución cambió/);
   records[0].finalAmount = "99.00";
   assert.throws(() => assertSettlementMatches(records, settlement), /no coincide/);
 });

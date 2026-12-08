@@ -17,3 +17,7 @@ export function activitySalesScope(role, memberId, activityId) {
     }
   };
 }
+
+export function canManageActivitySales(role, vigenciaStatus) {
+  return role === "ADMINISTRADOR" && vigenciaStatus === "ABIERTA";
+}
