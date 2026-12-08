@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { allocateRaffleFeeDiscount } from "./raffle-finance.js";
+import { calculateActivityParticipantGains, calculateActivityProfit } from "./activity-finance.js";
 import {
   calculateConceptShares,
   calculateDistributionMetrics,
@@ -24,6 +25,33 @@ function sum(values) {
 
 const money = (value) => (value / 100).toFixed(2);
 const participationPercent = (amount, total) => total ? (amount * 10000 / total / 100).toFixed(2) : "0.00";
+
+export function recalculateActivityParticipantGains(members, savings, activities) {
+  const activeMemberIds = new Set(members.map((member) => member.id));
+  const savingsByMember = new Map();
+  for (const saving of savings) {
+    savingsByMember.set(saving.memberId, sum([savingsByMember.get(saving.memberId) || 0, cents(saving.amount)]));
+  }
+
+  return activities.map((activity) => {
+    const participants = activity.participants || [];
+    const gains = calculateActivityParticipantGains(activity, participants, savingsByMember);
+    const gainsByMember = new Map(gains.map((entry) => [entry.memberId, cents(entry.gain)]));
+    const activeGain = sum(gains
+      .filter((entry) => activeMemberIds.has(entry.memberId))
+      .map((entry) => cents(entry.gain)));
+    const actualProfit = cents(calculateActivityProfit(activity, activity.sales || []));
+    const unallocatedActivityProfit = Math.max(0, actualProfit - activeGain);
+    return {
+      ...activity,
+      participants: participants.map((participant) => activeMemberIds.has(participant.memberId)
+        ? { ...participant, gain: money(gainsByMember.get(participant.memberId) || 0) }
+        : participant),
+      unallocatedActivityProfit: money(unallocatedActivityProfit)
+    };
+  });
+}
+
 function formatNoteAmount(value) {
   const [whole, fraction = "00"] = String(value).split(".");
   return `${new Intl.NumberFormat("es-CO").format(BigInt(whole))},${fraction.padEnd(2, "0").slice(0, 2)}`;
@@ -136,6 +164,11 @@ export function calculateSettlement({
       activityGross[index] = sum([activityGross[index], gain]);
       activityDebt[index] = sum([activityDebt[index], pending]);
       if (pending) activityDebtDetails[index].push({ activityId: activity.id, memberId: participant.memberId, pending });
+    }
+  }
+  for (const activity of activities) {
+    if (cents(activity.unallocatedActivityProfit || "0.00") > 0) {
+      warnings.push(`La actividad "${activity.name}" tiene ganancias por ${money(cents(activity.unallocatedActivityProfit))} sin ganancias asignadas a socios activos.`);
     }
   }
   for (const activity of activities) for (const sale of activity.sales) {
@@ -388,6 +421,7 @@ export async function loadSettlement(tx, vigenciaId, { allowPending = false, cal
   if (existing && !(allowPending && vigencia.status === "LIQUIDADA" && !vigencia.closedAt)) {
     throw conflict("Ya existen registros de liquidación para esta vigencia; deben revisarse antes del cierre.");
   }
+  const reconciledActivities = recalculateActivityParticipantGains(members, savings, activities);
   const legacyDistributions = legacy.flatMap((raffle) => {
     if (!raffle.distributions.length && raffle.winnerId && cents(raffle.prize) && !cents(raffle.collectedAmount)) {
       return [{ id: `premio-historico-${raffle.id}`, memberId: raffle.winnerId, type: "GANADOR", amount: raffle.prize }];
@@ -395,7 +429,7 @@ export async function loadSettlement(tx, vigenciaId, { allowPending = false, cal
     return raffle.distributions;
   });
   const result = calculateSettlement({
-    members, savings, activities, payments, loans, fees, otherDebts, distributions: [...monthly, ...legacyDistributions],
+    members, savings, activities: reconciledActivities, payments, loans, fees, otherDebts, distributions: [...monthly, ...legacyDistributions],
     rates: vigencia,
     distributionConfig: vigencia.distributionConfig,
     vigencia,

@@ -29,7 +29,7 @@ import {
   saveSettlement
 } from "./liquidation.js";
 import { normalizeLiquidationConfig } from "./liquidation-distribution.js";
-import { allocateInitialSalePayment, calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { allocateInitialSalePayment, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials } from "./activity-finance.js";
 import { activitySalesScope, canManageActivitySales } from "./activity-sales-access.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
@@ -240,13 +240,6 @@ async function ensureFutureRaffleEntries(tx, member) {
 
 async function recalculateActivityGains(tx, activity) {
   const sales = await tx.activitySale.findMany({ where: { activityId: activity.id } });
-  let totals;
-  try {
-    totals = calculateActivityTotals(activity, sales);
-  } catch (error) {
-    if (error instanceof RangeError) error.status = 400;
-    throw error;
-  }
   const participants = await tx.activityParticipant.findMany({
     where: { activityId: activity.id },
     select: { memberId: true }
@@ -263,13 +256,9 @@ async function recalculateActivityGains(tx, activity) {
     _sum: { amount: true }
   });
   const savingsByMember = new Map(savings.map((row) => [row.memberId, Number(row._sum.amount || 0)]));
-  const gains = calculateActivityGains({
-    ...totals,
-    participants: participants.map(({ memberId }) => ({
-      id: memberId,
-      savings: savingsByMember.get(memberId) || 0
-    }))
-  });
+  let gains;
+  try { gains = calculateActivityParticipantGains({ ...activity, sales }, participants, savingsByMember); }
+  catch (error) { if (error instanceof RangeError) error.status = 400; throw error; }
 
   for (const { memberId, gain } of gains) {
     await tx.activityParticipant.update({
@@ -4056,6 +4045,7 @@ app.get("/api/reportes", requirePermission("reportes", "consultar"), async (req,
             { id: "balance", name: "Balance general", format: "PDF / Excel" },
             { id: "state", name: "Estado financiero", format: "PDF / Excel" },
             { id: "gains", name: "Ganancias por vigencia", format: "PDF / Excel" },
+            { id: "activity-financials", name: "Ingresos, costos y ganancias por actividad", format: "PDF / Excel" },
             { id: "portfolio", name: "Cartera de préstamos", format: "PDF / Excel" }
           ]
         : []),
@@ -4071,10 +4061,10 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
     const reportId = req.params.id;
     const format = String(req.query.format || "pdf").toLowerCase();
     if (!["pdf", "excel", "xlsx"].includes(format)) return res.status(400).json({ error: "Formato de reporte no válido" });
-    if (!["balance", "state", "gains", "portfolio", "personal", "liquidation"].includes(reportId)) {
+    if (!["balance", "state", "gains", "activity-financials", "portfolio", "personal", "liquidation"].includes(reportId)) {
       return res.status(404).json({ error: "Reporte no encontrado" });
     }
-    if (req.user.role === "SOCIO" && ["balance", "state", "gains", "portfolio"].includes(reportId)) {
+    if (req.user.role === "SOCIO" && ["balance", "state", "gains", "activity-financials", "portfolio"].includes(reportId)) {
       return res.status(403).json({ error: "No tiene permiso para descargar este reporte" });
     }
     if (req.user.role === "SOCIO" && !req.memberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
@@ -4117,6 +4107,27 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
         Number(loan.balance),
         Number(loan.pendingInterest),
         loan.status
+      ]);
+    } else if (reportId === "activity-financials") {
+      title = "Ingresos, costos y ganancias por actividad";
+      columns = ["Actividad", "Fecha", "Ingresos directos", "Ingresos por ventas", "Ingresos totales", "Costos directos", "Costos de productos", "Costos totales", "Ganancia total"];
+      columnFields = ["activityName", "activityDate", "directIncome", "salesIncome", "totalIncome", "directCosts", "salesCosts", "totalCosts", "activityGain"];
+      const activities = await prisma.activity.findMany({
+        where: { deletedAt: null, ...vigenciaWhere },
+        include: { sales: true },
+        orderBy: [{ date: "asc" }, { id: "asc" }]
+      });
+      const summaries = activities.map((activity) => ({
+        activity,
+        ...summarizeActivityFinancials(activity, activity.sales)
+      }));
+      rows = summaries.map(({ activity, directIncome, salesIncome, totalIncome, directCosts, salesCosts, totalCosts, gain }) => [
+        activity.name, activity.date, directIncome, salesIncome, totalIncome, directCosts, salesCosts, totalCosts, gain
+      ]);
+      rows.push([
+        "Total general", "",
+        ...["directIncome", "salesIncome", "totalIncome", "directCosts", "salesCosts", "totalCosts", "gain"]
+          .map((field) => roundMoney(summaries.reduce((sum, item) => sum + item[field], 0)))
       ]);
     } else if (reportId === "personal") {
       if (!baseMemberId) return res.status(403).json({ error: "Usuario sin socio vinculado" });
@@ -4180,7 +4191,7 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       columnFields = ["concept", "amount"];
       const where = vigenciaId ? { vigenciaId } : {};
       const memberWhere = baseMemberId ? { memberId: baseMemberId } : {};
-      const [savings, loans, liquidations] = await Promise.all([
+      const [savings, loans, liquidations, activities] = await Promise.all([
         prisma.saving.aggregate({ where: { deletedAt: null, ...where, ...memberWhere, date: { lte: generatedAt } }, _sum: { amount: true } }),
         prisma.loan.aggregate({ where: { deletedAt: null, ...where, ...memberWhere }, _sum: { principal: true, balance: true, pendingInterest: true, generatedInterest: true } }),
         prisma.liquidation.aggregate({ where: {
@@ -4190,7 +4201,10 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
             { status: "LIQUIDADA", closedAt: { not: null } }
           ] },
           ...(req.user.role !== "ADMINISTRADOR" ? { roleSnapshot: { not: "ADMINISTRADOR" }, member: { role: { not: "ADMINISTRADOR" } } } : {})
-        }, _sum: { finalAmount: true } })
+        }, _sum: { finalAmount: true } }),
+        reportId === "gains"
+          ? prisma.activity.findMany({ where: { deletedAt: null, ...where }, include: { sales: true } })
+          : Promise.resolve([])
       ]);
       rows = [
         ["Ahorros", Number(savings._sum.amount || 0), "savings"],
@@ -4198,6 +4212,7 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
         ["Capital pendiente", Number(loans._sum.balance || 0), "balance"],
         ["Intereses pendientes", Number(loans._sum.pendingInterest || 0), "pendingInterest"],
         ["Intereses generados", Number(loans._sum.generatedInterest || 0), "generatedInterest"],
+        ...(reportId === "gains" ? [["Ganancia de actividades", roundMoney(activities.reduce((sum, activity) => sum + calculateActivityProfit(activity, activity.sales), 0)), "activityGain"]] : []),
         ["Liquidado", Number(liquidations._sum.finalAmount || 0), "finalAmount"]
       ];
     }
@@ -4236,7 +4251,14 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       gains: {
         savings: ["ahorros", "amount"], principal: ["prestamos", "principal"], balance: ["prestamos", "balance"],
         pendingInterest: ["prestamos", "pendingInterest"], generatedInterest: ["prestamos", "generatedInterest"],
-        finalAmount: ["liquidaciones", "finalAmount"]
+        activityGain: ["actividades", "gain"], finalAmount: ["liquidaciones", "finalAmount"]
+      },
+      "activity-financials": {
+        activityName: ["actividades", "name"], activityDate: ["actividades", "date"],
+        directIncome: ["actividades", "income"], salesIncome: ["actividades", "sales"],
+        totalIncome: ["actividades", "income"], directCosts: ["actividades", "costs"],
+        salesCosts: ["actividades", "sales"], totalCosts: ["actividades", "costs"],
+        activityGain: ["actividades", "gain"]
       }
     };
     const isReportFieldVisible = (field) => {

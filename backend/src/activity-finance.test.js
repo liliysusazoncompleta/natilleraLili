@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { allocateInitialSalePayment, calculateActivityGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct } from "./activity-finance.js";
+import { allocateInitialSalePayment, calculateActivityGains, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials } from "./activity-finance.js";
 
 test("activity gains are restricted to participants and allocated by their savings", () => {
   const gains = calculateActivityGains({
@@ -95,6 +95,42 @@ test("activity profit includes all registered activity income and product sales"
     [{ quantity: 2, unitCost: "5.00", unitPrice: "15.00" }]
   ), 100);
   assert.equal(calculateActivityProfit({ income: "10.00", costs: "20.00" }, []), 0);
+});
+
+test("activity financial summary separates direct amounts and sales, then reconciles the gain", () => {
+  const summary = summarizeActivityFinancials(
+    { income: "100.00", costs: "20.00" },
+    [
+      { quantity: 2, unitCost: "5.00", unitPrice: "15.00" },
+      { quantity: 1, unitCost: "3.00", unitPrice: "7.00" }
+    ]
+  );
+
+  assert.deepEqual(summary, {
+    directIncome: 100,
+    salesIncome: 37,
+    totalIncome: 137,
+    directCosts: 20,
+    salesCosts: 13,
+    totalCosts: 33,
+    gain: 104
+  });
+});
+
+test("activity gain allocation uses current direct and sale income and costs", () => {
+  const gains = calculateActivityParticipantGains(
+    {
+      income: "100.00", costs: "20.00",
+      sales: [{ quantity: 2, unitCost: "5.00", unitPrice: "15.00" }]
+    },
+    [{ memberId: "member-1" }, { memberId: "member-2" }],
+    new Map([["member-1", 100], ["member-2", 300]])
+  );
+
+  assert.deepEqual(gains, [
+    { memberId: "member-1", gain: 25 },
+    { memberId: "member-2", gain: 75 }
+  ]);
 });
 
 test("sale amounts reject invalid quantities and totals beyond the database limit", () => {
