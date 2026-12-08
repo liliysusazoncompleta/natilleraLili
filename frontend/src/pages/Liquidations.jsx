@@ -16,12 +16,14 @@ const conceptLabels = {
 };
 const methodLabels = {
   PROPORTIONAL_SAVINGS: "Proporcional al ahorro acumulado",
+  EQUAL_PARTS: "Todos los socios por igual",
+  NO_DISTRIBUTION: "No aplica distribución (conservar valores)",
   AVERAGE_MONTHLY_BALANCE: "Según saldo promedio mensual",
   MIXED: "Mixta: solidaria y proporcional",
   PERMANENCE_POINTS: "Puntos de permanencia",
   TIME_WEIGHTED_SAVINGS: "Ahorro ponderado por tiempo",
   HYBRID: "Híbrida: ahorro y cumplimiento",
-  RECORDED_DISTRIBUTIONS: "Conservar reparto de sorteos cerrados"
+  RECORDED_DISTRIBUTIONS: "Conservar liquidación de las distribuciones cerradas"
 };
 const methodHelp = {
   PROPORTIONAL_SAVINGS: {
@@ -30,6 +32,20 @@ const methodHelp = {
     formula: "Ahorro individual / ahorro total x ganancia del concepto.",
     example: "Con $1.000.000 de ganancia y participaciones de 1/3 y 2/3, se asignan $333.333 y $666.667.",
     advantages: "Simple, verificable y consistente con la participación de capital."
+  },
+  EQUAL_PARTS: {
+    definition: "Divide la bolsa en partes iguales entre todos los socios elegibles del concepto.",
+    objective: "Dar a cada socio elegible la misma participación, sin ponderar sus ahorros.",
+    formula: "Ganancia total / número de socios elegibles.",
+    example: "Con $900.000 y tres socios elegibles, cada uno recibe $300.000.",
+    advantages: "Es fácil de explicar y todos los elegibles reciben una parte idéntica."
+  },
+  NO_DISTRIBUTION: {
+    definition: "No vuelve a repartir el concepto; conserva los importes ya asignados por el sistema.",
+    objective: "Evitar recalcular una asignación existente.",
+    formula: "Actividades conserva lo asignado a participantes; préstamos conserva el reparto base proporcional al ahorro; rifas mantiene las distribuciones cerradas.",
+    example: "Si el concepto ya tiene valores asignados, esos valores se mantienen sin una nueva ponderación.",
+    advantages: "No altera importes existentes ni inventa ganancias nuevas."
   },
   AVERAGE_MONTHLY_BALANCE: {
     definition: "Pondera el saldo acumulado día a día durante la vigencia.",
@@ -71,7 +87,7 @@ const methodHelp = {
     objective: "Mantener los premios y comisiones históricos sin recalcularlos.",
     formula: "Se suma el valor ya registrado para cada destinatario.",
     example: "Un premio cerrado permanece asignado al ganador registrado.",
-    advantages: "Preserva el resultado auditado de cada sorteo."
+    advantages: "Preserva la liquidación auditada de cada sorteo cerrado."
   }
 };
 const liquidationConcepts = ["savings", "loans", "raffles", "activities"];
