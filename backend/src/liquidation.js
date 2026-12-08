@@ -252,6 +252,12 @@ export function calculateSettlement({
     const activityPool = activityTotal - payableActivityCommission;
     const loanPool = interestTotal - payableLoanCommission;
     const activityMethod = liquidationConfig.concepts.activities.method;
+    const activityParticipantIds = new Set(activities.flatMap((activity) =>
+      (activity.participants || []).map((participant) => participant.memberId)
+    ));
+    const activeActivityParticipantIndices = members.flatMap((member, index) =>
+      activityParticipantIds.has(member.id) ? [index] : []
+    );
     const activityShares = activityMethod === "NO_DISTRIBUTION"
       ? calculateConceptShares(
         activityPool,
@@ -264,7 +270,7 @@ export function calculateSettlement({
         liquidationConfig.concepts.activities,
         distributionMetrics,
         activityMethod === "EQUAL_PARTS"
-          ? members.map((_, index) => index)
+          ? activeActivityParticipantIndices
           : activityGross.flatMap((gain, index) => gain > 0 ? [index] : [])
       );
     const loanShares = loanMethod === "NO_DISTRIBUTION"
