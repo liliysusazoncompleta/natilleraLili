@@ -387,6 +387,26 @@ test("liquidación recalcula ganancias de actividades con las ventas actuales", 
   assert.deepEqual(result.blockers, []);
 });
 
+test("liquidación concilia una actividad cuya ganancia consolidada es negativa", () => {
+  const members = [member("a")];
+  const savings = [{ memberId: "a", amount: "100.00" }];
+  const activities = recalculateActivityParticipantGains(members, savings, [{
+    id: "loss-activity", name: "Actividad con pérdida", income: "10.00", costs: "20.00", participantCost: "0.00",
+    sales: [], participants: [{ memberId: "a", gain: "0.00", payments: [] }]
+  }]);
+  const result = calculateSettlement({
+    ...base(), members, savings, activities,
+    rates: { activityCommissionPercent: 0, loanCommissionPercent: 0, raffleCommissionPercent: 0 }
+  });
+
+  assert.equal(activities[0].participants[0].gain, "0.00");
+  assert.equal(activities[0].unallocatedActivityProfit, "0.00");
+  assert.equal(result.financialSummary.gananciasActividades, "-10.00");
+  assert.equal(result.totalProfit, "-10.00");
+  assert.equal(result.financialReconciliation.passed, true);
+  assert.deepEqual(result.blockers, []);
+});
+
 test("bloquea utilidad de actividad sin participantes activos en lugar de omitirla", () => {
   const data = base();
   data.members = [member("a")];
