@@ -157,6 +157,13 @@ test("activity closure requires no pending balances and reconciled participant g
   assert.equal(blocked.pendingSales[0].balance, 15);
   assert.equal(blocked.gainDifference, 6);
   assert.equal(blocked.blockers.length, 3);
+
+  const loss = inspectActivityClosure({
+    income: "10.00", costs: "20.00", participantCost: "0.00",
+    participants: [{ memberId: "member-1", gain: "0.00", payments: [] }], sales: []
+  });
+  assert.equal(loss.financialSummary.gain, -10);
+  assert.equal(loss.canClose, true);
 });
 
 test("sale amounts reject invalid quantities and totals beyond the database limit", () => {

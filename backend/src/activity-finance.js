@@ -1,14 +1,19 @@
-function toCents(value) {
+function toSignedCents(value) {
   const amount = Number(value);
   if (
-    !/^\d{1,12}(?:\.\d{1,2})?$/.test(String(value)) ||
+    !/^-?\d{1,12}(?:\.\d{1,2})?$/.test(String(value)) ||
     !Number.isFinite(amount) ||
-    amount < 0 ||
     !Number.isSafeInteger(Math.round(amount * 100))
   ) {
-    throw new RangeError("El valor debe ser un monto no negativo válido");
+    throw new RangeError("El valor debe ser un monto válido con máximo dos decimales");
   }
   return Math.round(amount * 100);
+}
+
+function toCents(value) {
+  const cents = toSignedCents(value);
+  if (cents < 0) throw new RangeError("El valor debe ser un monto no negativo válido");
+  return cents;
 }
 
 function fromCents(cents) {
@@ -178,7 +183,7 @@ export function inspectActivityClosure(activity) {
     const balance = saleWithBalance(sale).balance;
     return balance > 0 ? [{ saleId: sale.id, memberId: sale.memberId, product: sale.product, balance }] : [];
   });
-  const distributableGainCents = Math.max(0, toCents(financialSummary.gain));
+  const distributableGainCents = Math.max(0, toSignedCents(financialSummary.gain));
   const assignedGainCents = participants.reduce((total, participant) => total + toCents(participant.gain ?? "0.00"), 0);
   const gainDifference = fromCents(Math.abs(distributableGainCents - assignedGainCents));
   const blockers = [];

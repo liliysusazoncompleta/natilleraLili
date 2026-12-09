@@ -9,12 +9,19 @@ import {
 
 const conflict = (message) => Object.assign(new Error(message), { status: 409 });
 
-function cents(value) {
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
+function signedCents(value) {
+  const match = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
   if (!match) throw conflict("Hay un valor monetario inválido; revise los registros antes de liquidar.");
-  const result = BigInt(match[1]) * 100n + BigInt((match[2] || "").padEnd(2, "0"));
-  if (result > BigInt(Number.MAX_SAFE_INTEGER)) throw conflict("El valor excede el límite de cálculo seguro.");
+  const magnitude = BigInt(match[2]) * 100n + BigInt((match[3] || "").padEnd(2, "0"));
+  const result = match[1] === "-" ? -magnitude : magnitude;
+  if (magnitude > BigInt(Number.MAX_SAFE_INTEGER)) throw conflict("El valor excede el límite de cálculo seguro.");
   return Number(result);
+}
+
+function cents(value) {
+  const result = signedCents(value);
+  if (result < 0) throw conflict("Hay un valor monetario inválido; revise los registros antes de liquidar.");
+  return result;
 }
 
 function sum(values) {
@@ -40,7 +47,7 @@ export function recalculateActivityParticipantGains(members, savings, activities
     const activeGain = sum(gains
       .filter((entry) => activeMemberIds.has(entry.memberId))
       .map((entry) => cents(entry.gain)));
-    const actualProfit = cents(calculateActivityProfit(activity, activity.sales || []));
+    const actualProfit = Math.max(0, signedCents(calculateActivityProfit(activity, activity.sales || [])));
     const unallocatedActivityProfit = Math.max(0, actualProfit - activeGain);
     return {
       ...activity,
@@ -205,8 +212,8 @@ export function calculateSettlement({
   const activityFinancials = activities.map((activity) => summarizeActivityFinancials(activity, activity.sales || []));
   const activityIncome = sum(activityFinancials.map((summary) => cents(summary.totalIncome)));
   const activityCosts = sum(activityFinancials.map((summary) => cents(summary.totalCosts)));
-  const activityProfit = sum(activityFinancials.map((summary) => cents(summary.gain)));
-  const distributableActivityProfit = sum(activityFinancials.map((summary) => Math.max(0, cents(summary.gain))));
+  const activityProfit = sum(activityFinancials.map((summary) => signedCents(summary.gain)));
+  const distributableActivityProfit = sum(activityFinancials.map((summary) => Math.max(0, signedCents(summary.gain))));
   const collectedInterest = sum(payments.map((payment) => cents(payment.interest)));
   const currentVigenciaId = members[0].vigenciaId;
   const currentLoans = loans.filter((loan) => !loan.vigenciaId || loan.vigenciaId === currentVigenciaId);
