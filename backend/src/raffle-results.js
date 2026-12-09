@@ -22,6 +22,43 @@ export function assertRaffleCanReopen(status, finalizedAt) {
   }
 }
 
+export function rafflePaymentTiming(paidAt, deadline) {
+  if (!paidAt) return { eligible: false, late: false, daysLate: 0 };
+  const paidTime = new Date(paidAt).getTime();
+  const deadlineTime = new Date(deadline).getTime();
+  if (!Number.isFinite(paidTime) || !Number.isFinite(deadlineTime)) {
+    throw new RangeError("La fecha del pago o del sorteo no es válida");
+  }
+  const late = paidTime > deadlineTime;
+  return {
+    eligible: !late,
+    late,
+    daysLate: late ? Math.max(1, Math.ceil((paidTime - deadlineTime) / 86400000)) : 0
+  };
+}
+
+export function resolveLatePaymentLiquidationDecisions(latePayments, existingDecisions, requestedDecisions = {}) {
+  const pending = [];
+  for (const entry of latePayments) {
+    const existing = existingDecisions.get(entry.memberId);
+    if (existing) {
+      if (Object.hasOwn(requestedDecisions, entry.memberId) && requestedDecisions[entry.memberId] !== existing.metadata?.include) {
+        const error = new Error("La decisión de inclusión en la liquidación ya fue registrada para esta vigencia");
+        error.status = 409;
+        throw error;
+      }
+      continue;
+    }
+    if (typeof requestedDecisions[entry.memberId] !== "boolean") {
+      const error = new Error(`Seleccione si ${entry.member.firstName} ${entry.member.lastName} se incluye en la liquidación anual`);
+      error.status = 400;
+      throw error;
+    }
+    pending.push({ entry, include: requestedDecisions[entry.memberId] });
+  }
+  return pending;
+}
+
 function extractDigits(value, method) {
   const definition = raffleComparisonMethods[method];
   if (!definition || typeof value !== "string" || !/^\d+$/.test(value) || value.length < definition.count) return null;

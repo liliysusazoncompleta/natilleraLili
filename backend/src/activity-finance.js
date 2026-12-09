@@ -164,11 +164,51 @@ export function summarizeActivityFinancials(activity, sales = []) {
   const totalCosts = toCents(totals.costs);
   return {
     directIncome: fromCents(directIncome),
+    activityGain: fromCents(directIncome - directCosts),
     salesIncome: fromCents(salesIncome),
+    salesGain: fromCents(salesIncome - salesCosts),
     totalIncome: fromCents(totalIncome),
     directCosts: fromCents(directCosts),
     salesCosts: fromCents(salesCosts),
     totalCosts: fromCents(totalCosts),
-    gain: fromCents(Math.max(0, totalIncome - totalCosts))
+    gain: fromCents(totalIncome - totalCosts)
+  };
+}
+
+export function inspectActivityClosure(activity) {
+  const financialSummary = summarizeActivityFinancials(activity, activity.sales || []);
+  const participants = activity.participants || [];
+  const pendingParticipants = participants.flatMap((participant) => {
+    const balance = calculateParticipantBalance(
+      activity.participantCost ?? "0.00",
+      (participant.payments || []).map((payment) => payment.amount)
+    );
+    return balance.balance > 0 ? [{
+      memberId: participant.memberId,
+      name: [participant.member?.firstName, participant.member?.lastName].filter(Boolean).join(" "),
+      balance: balance.balance
+    }] : [];
+  });
+  const pendingSales = (activity.sales || []).flatMap((sale) => {
+    const balance = saleWithBalance(sale).balance;
+    return balance > 0 ? [{ saleId: sale.id, memberId: sale.memberId, product: sale.product, balance }] : [];
+  });
+  const distributableGainCents = Math.max(0, toCents(financialSummary.gain));
+  const assignedGainCents = participants.reduce((total, participant) => total + toCents(participant.gain ?? "0.00"), 0);
+  const gainDifference = fromCents(Math.abs(distributableGainCents - assignedGainCents));
+  const blockers = [];
+  if (!participants.length) blockers.push("Registre al menos un participante.");
+  if (pendingParticipants.length) blockers.push("Hay saldos pendientes de participantes.");
+  if (pendingSales.length) blockers.push("Hay saldos pendientes de ventas.");
+  if (gainDifference > 0) blockers.push("La ganancia asignada a participantes no coincide con la ganancia consolidada.");
+  return {
+    canClose: blockers.length === 0,
+    blockers,
+    participantCount: participants.length,
+    pendingParticipants,
+    pendingSales,
+    financialSummary,
+    assignedGain: fromCents(assignedGainCents),
+    gainDifference
   };
 }
