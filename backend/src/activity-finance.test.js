@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { allocateInitialSalePayment, calculateActivityGains, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials } from "./activity-finance.js";
+import { allocateInitialSalePayment, calculateActivityGains, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, inspectActivityClosure, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials } from "./activity-finance.js";
 
 test("activity gains are restricted to participants and allocated by their savings", () => {
   const gains = calculateActivityGains({
@@ -94,7 +94,8 @@ test("activity profit includes all registered activity income and product sales"
     { income: "100.00", costs: "20.00" },
     [{ quantity: 2, unitCost: "5.00", unitPrice: "15.00" }]
   ), 100);
-  assert.equal(calculateActivityProfit({ income: "10.00", costs: "20.00" }, []), 0);
+  assert.equal(calculateActivityProfit({ income: "10.00", costs: "20.00" }, []), -10);
+  assert.equal(summarizeActivityFinancials({ income: "10.00", costs: "20.00" }, []).gain, -10);
 });
 
 test("activity financial summary separates direct amounts and sales, then reconciles the gain", () => {
@@ -108,7 +109,9 @@ test("activity financial summary separates direct amounts and sales, then reconc
 
   assert.deepEqual(summary, {
     directIncome: 100,
+    activityGain: 80,
     salesIncome: 37,
+    salesGain: 24,
     totalIncome: 137,
     directCosts: 20,
     salesCosts: 13,
@@ -131,6 +134,29 @@ test("activity gain allocation uses current direct and sale income and costs", (
     { memberId: "member-1", gain: 25 },
     { memberId: "member-2", gain: 75 }
   ]);
+});
+
+test("activity closure requires no pending balances and reconciled participant gains", () => {
+  const closedReady = inspectActivityClosure({
+    income: "100.00", costs: "20.00", participantCost: "10.00",
+    participants: [{ memberId: "member-1", gain: "96.00", payments: [{ amount: "10.00" }] }],
+    sales: [{ id: "sale-1", memberId: "member-2", product: "Producto", quantity: 2, unitCost: "2.00", unitPrice: "10.00", payments: [{ amount: "20.00" }] }]
+  });
+  assert.equal(closedReady.canClose, true);
+  assert.equal(closedReady.financialSummary.salesGain, 16);
+  assert.equal(closedReady.financialSummary.gain, 96);
+  assert.deepEqual(closedReady.blockers, []);
+
+  const blocked = inspectActivityClosure({
+    income: "100.00", costs: "20.00", participantCost: "10.00",
+    participants: [{ memberId: "member-1", gain: "90.00", payments: [] }],
+    sales: [{ id: "sale-1", memberId: "member-2", product: "Producto", quantity: 2, unitCost: "2.00", unitPrice: "10.00", payments: [{ amount: "5.00" }] }]
+  });
+  assert.equal(blocked.canClose, false);
+  assert.equal(blocked.pendingParticipants[0].balance, 10);
+  assert.equal(blocked.pendingSales[0].balance, 15);
+  assert.equal(blocked.gainDifference, 6);
+  assert.equal(blocked.blockers.length, 3);
 });
 
 test("sale amounts reject invalid quantities and totals beyond the database limit", () => {

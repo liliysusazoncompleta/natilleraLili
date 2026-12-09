@@ -333,6 +333,34 @@ test("reparte ganancias de actividades por igual solo entre sus participantes", 
   assert.deepEqual(result.blockers, []);
 });
 
+test("la exclusión por pago tardío solo afecta la liquidación y conserva la ganancia retenida", () => {
+  const result = calculateSettlement({
+    ...base(),
+    activities: [{
+      id: "activity-1", name: "Actividad", income: "100.00", costs: "0.00", participantCost: "0.00", sales: [],
+      participants: [
+        { memberId: "a", gain: "50.00", payments: [] },
+        { memberId: "b", gain: "50.00", payments: [] }
+      ]
+    }],
+    distributions: [{ id: "raffle-win", type: "GANADOR", memberId: "b", amount: "25.00" }],
+    rates: { activityCommissionPercent: 0, loanCommissionPercent: 0, raffleCommissionPercent: 0 },
+    distributionConfig: normalizeLiquidationConfig({ concepts: { activities: { method: "EQUAL_PARTS" } } }),
+    excludedMemberIds: new Set(["b"])
+  });
+
+  assert.equal(result.items.find((item) => item.memberId === "b").liquidationIncluded, false);
+  assert.equal(result.items.find((item) => item.memberId === "b").savings, "0.00");
+  assert.equal(result.items.find((item) => item.memberId === "b").activityGain, "0.00");
+  assert.equal(result.items.find((item) => item.memberId === "b").finalAmount, "0.00");
+  assert.equal(result.items.find((item) => item.memberId === "a").activityGain, "50.00");
+  assert.equal(result.financialSummary.gananciasActividadRetenidasPorExclusion, "50.00");
+  assert.equal(result.financialSummary.gananciasRifas, "25.00");
+  assert.equal(result.items.find((item) => item.memberId === "b").raffleGain, "0.00");
+  assert.equal(result.financialReconciliation.passed, true);
+  assert.deepEqual(result.blockers, []);
+});
+
 test("liquidación recalcula ganancias de actividades con las ventas actuales", () => {
   const data = base();
   data.savings = [{ memberId: "a", amount: "100.00" }, { memberId: "b", amount: "300.00" }];
@@ -534,6 +562,39 @@ test("loadSettlement reconcilia ganancias de actividades con ventas actuales", a
   assert.equal(result.items[0].activityGain, "25.00");
   assert.equal(result.items[1].activityGain, "75.00");
   assert.equal(result.totalProfit, "100.00");
+  assert.deepEqual(result.blockers, []);
+});
+
+test("loadSettlement aplica la última decisión anual guardada en auditoría", async () => {
+  const data = base();
+  const tx = {
+    vigencia: { findFirst: async () => ({ id: "v", year: 2026, status: "ABIERTA" }) },
+    member: { findMany: async () => data.members },
+    saving: { findMany: async () => data.savings },
+    activity: { findMany: async () => [] },
+    loanPayment: { findMany: async () => [] },
+    loan: { findMany: async () => [] },
+    debt: { findMany: async () => [] },
+    raffleMemberPayment: { findMany: async () => [] },
+    raffleProgramDistribution: { findMany: async () => [] },
+    raffleMonth: { findMany: async () => [], count: async () => 0 },
+    raffle: { findMany: async () => [] },
+    liquidation: { count: async () => 0 },
+    auditLog: { findMany: async ({ where }) => {
+      assert.equal(where.entity, "raffle_liquidation");
+      assert.equal(where.entityId.startsWith, "v:");
+      return [{ entityId: "v:b", metadata: { include: false }, createdAt: new Date("2026-05-29T12:00:00Z") }];
+    } }
+  };
+
+  const result = await loadSettlement(tx, "v");
+  const excluded = result.items.find((item) => item.memberId === "b");
+  assert.equal(excluded.liquidationIncluded, false);
+  assert.equal(excluded.savings, "0.00");
+  assert.equal(excluded.finalAmount, "0.00");
+  assert.equal(result.financialSummary.totalAhorrado, "200.00");
+  assert.equal(result.financialSummary.ahorrosExcluidosLiquidacion, "100.00");
+  assert.equal(result.totalSavings, "100.00");
   assert.deepEqual(result.blockers, []);
 });
 

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Alert, Autocomplete, Box, Button, Card, CircularProgress, Dialog, DialogActions,
+  Alert, Autocomplete, Box, Button, Card, Checkbox, CircularProgress, Dialog, DialogActions,
   DialogContent, DialogTitle, MenuItem, Table, TableBody, TableCell, TableHead,
-  TableRow, TextField, Typography
+  TableRow, TextField, Typography, FormControlLabel
 } from "@mui/material";
 import { api } from "../api";
 import { useAuthStore } from "../store";
@@ -31,6 +31,10 @@ export default function Activities() {
   const [paymentForm, setPaymentForm] = useState({ amount: "", observations: "" });
   const [editingParticipantPayment, setEditingParticipantPayment] = useState(null);
   const [activityDialogOpen, setActivityDialogOpen] = useState(false);
+  const [closeDialogOpen, setCloseDialogOpen] = useState(false);
+  const [closeValidation, setCloseValidation] = useState(null);
+  const [closeConfirmation, setCloseConfirmation] = useState(false);
+  const [closeObservations, setCloseObservations] = useState("");
   const [participantsDialogOpen, setParticipantsDialogOpen] = useState(false);
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [salesActivity, setSalesActivity] = useState(null);
@@ -45,8 +49,8 @@ export default function Activities() {
     [selectedActivity]
   );
   const currentTarget = selectedParticipants.find((item) => item.memberId === paymentTarget?.memberId) || paymentTarget;
-  const canRegisterPayment = isAdmin && Number(currentTarget?.balance) > 0;
-  const canEditParticipantPayments = isAdmin && selectedActivity?.vigencia?.status === "ABIERTA";
+  const canRegisterPayment = isAdmin && !selectedActivity?.closedAt && Number(currentTarget?.balance) > 0;
+  const canEditParticipantPayments = isAdmin && !selectedActivity?.closedAt && selectedActivity?.vigencia?.status === "ABIERTA";
   const vigenciaOptions = useMemo(() => vigencias.map((item) => ({
     value: item.id,
     label: String(item.year)
@@ -256,6 +260,44 @@ export default function Activities() {
     }
   }
 
+  async function openActivityClosure(activity) {
+    setSaving(true);
+    setError("");
+    setCloseConfirmation(false);
+    setCloseObservations("");
+    try {
+      const { data } = await api.get(`/actividades/${activity.id}/cierre/validar`);
+      setSelectedActivityId(activity.id);
+      setCloseValidation(data);
+      setCloseDialogOpen(true);
+    } catch (err) {
+      setError(err.response?.data?.error || "No fue posible validar el cierre de la actividad");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmActivityClosure() {
+    if (!selectedActivity || !closeValidation?.canClose || !closeConfirmation) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.post(`/actividades/${selectedActivity.id}/cerrar`, {
+        observations: closeObservations,
+        confirmOperationalCompleteness: closeConfirmation
+      });
+      setCloseDialogOpen(false);
+      setNotice(`Actividad "${selectedActivity.name}" cerrada y registrada en auditoría.`);
+      await load();
+    } catch (err) {
+      if (err.response?.data?.closure) setCloseValidation(err.response.data.closure);
+      setError(err.response?.data?.error || "No fue posible cerrar la actividad");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <Box>
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 3, gap: 2 }}>
@@ -284,8 +326,12 @@ export default function Activities() {
                   <TableCell>Nombre</TableCell>
                   <TableCell>Descripción</TableCell>
                   <TableCell>Fecha</TableCell>
-                  <TableCell>Otros ingresos</TableCell>
-                  <TableCell>Otros costos</TableCell>
+                  <TableCell>Ingresos actividad</TableCell>
+                  <TableCell>Gastos actividad</TableCell>
+                  {isAdmin && <TableCell>Ganancia actividad</TableCell>}
+                  {isAdmin && <TableCell>Ganancia ventas</TableCell>}
+                  {isAdmin && <TableCell>Ganancia total</TableCell>}
+                  <TableCell>Estado</TableCell>
                   <TableCell>Valor por participante</TableCell>
                   <TableCell>Participantes</TableCell>
                   <TableCell>Acciones</TableCell>
@@ -299,17 +345,22 @@ export default function Activities() {
                     <TableCell>{formatDateValue(activity.date, { dateOnly: true })}</TableCell>
                     <TableCell>{activity.income !== undefined ? currency.format(Number(activity.income)) : "—"}</TableCell>
                     <TableCell>{activity.costs !== undefined ? currency.format(Number(activity.costs)) : "—"}</TableCell>
+                    {isAdmin && <TableCell>{currency.format(Number(activity.financialSummary?.activityGain || 0))}</TableCell>}
+                    {isAdmin && <TableCell>{currency.format(Number(activity.financialSummary?.salesGain || 0))}</TableCell>}
+                    {isAdmin && <TableCell>{currency.format(Number(activity.financialSummary?.gain || 0))}</TableCell>}
+                    <TableCell>{activity.closedAt ? "Cerrada" : "Abierta"}</TableCell>
                     <TableCell>{activity.participantCost !== undefined ? currency.format(Number(activity.participantCost)) : "—"}</TableCell>
                     <TableCell>{activity.participants?.length ?? 0}</TableCell>
                     <TableCell sx={{ minWidth: 250 }}>
                       <Button size="small" onClick={() => openParticipants(activity)}>
-                        {isAdmin ? "Registrar participantes" : "Ver participantes"}
+                        {isAdmin && !activity.closedAt ? "Registrar participantes" : "Ver participantes"}
                       </Button>
                       <Button size="small" onClick={() => setSalesActivity(activity)}>Ventas</Button>
-                      {isAdmin && (
+                      {isAdmin && !activity.closedAt && (
                         <>
                           <Button size="small" onClick={() => openEdit(activity)}>Modificar</Button>
                           <Button size="small" color="error" onClick={() => removeActivity(activity)}>Eliminar</Button>
+                          <Button size="small" color="warning" onClick={() => openActivityClosure(activity)}>Cerrar Actividad</Button>
                         </>
                       )}
                     </TableCell>
@@ -362,12 +413,13 @@ export default function Activities() {
                 options={members}
                 value={members.filter((member) => participantIds.includes(member.id))}
                 onChange={(_event, selected) => setParticipantIds(selected.map((member) => member.id))}
+                disabled={Boolean(selectedActivity?.closedAt)}
                 getOptionLabel={displayName}
                 isOptionEqualToValue={(option, value) => option.id === value.id}
                 renderInput={(params) => <TextField {...params} label="Socios que participaron" placeholder="Seleccionar socios" />}
                 sx={{ flex: 1 }}
               />
-              <Button type="submit" variant="contained" disabled={saving}>Guardar participantes</Button>
+              {!selectedActivity?.closedAt && <Button type="submit" variant="contained" disabled={saving}>Guardar participantes</Button>}
             </Box>
           )}
           {selectedParticipants.length ? (
@@ -393,7 +445,7 @@ export default function Activities() {
                     <TableCell>{currency.format(Number(participant.balance))}</TableCell>
                     <TableCell>{participant.paymentStatus}</TableCell>
                     <TableCell>
-                        {isAdmin && participant.balance > 0 && (
+                        {isAdmin && !selectedActivity?.closedAt && participant.balance > 0 && (
                           <Button size="small" onClick={() => openPayment(participant)}>Registrar abono</Button>
                         )}
                         <Button size="small" onClick={() => openPayment(participant)}>
@@ -495,6 +547,56 @@ export default function Activities() {
             )}
           </DialogActions>
         </Box>
+      </Dialog>
+      <Dialog open={closeDialogOpen} onClose={() => !saving && setCloseDialogOpen(false)} fullWidth maxWidth="md">
+        <DialogTitle>Cerrar Actividad: {closeValidation?.activityName}</DialogTitle>
+        <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
+          {error && <Alert severity="error">{error}</Alert>}
+          <Alert severity="warning">
+            ¿Está seguro de cerrar esta actividad? Una vez cerrada no se podrán modificar participantes, pagos, ventas, gastos ni distribuciones. La actividad quedará disponible para consulta histórica.
+          </Alert>
+          {closeValidation && <>
+            {closeValidation.canClose
+              ? <Alert severity="success">Validación financiera aprobada: no hay saldos pendientes y las ganancias coinciden.</Alert>
+              : <Alert severity="error">{closeValidation.blockers.join(" ")}</Alert>}
+            <Typography>Participantes: <strong>{closeValidation.participantCount}</strong></Typography>
+            <Typography>
+              Ingresos actividad: <strong>{currency.format(Number(closeValidation.financialSummary.directIncome))}</strong> ·
+              Gastos actividad: <strong>{currency.format(Number(closeValidation.financialSummary.directCosts))}</strong> ·
+              Ganancia actividad: <strong>{currency.format(Number(closeValidation.financialSummary.activityGain))}</strong>
+            </Typography>
+            <Typography>
+              Ingresos ventas: <strong>{currency.format(Number(closeValidation.financialSummary.salesIncome))}</strong> ·
+              Costos ventas: <strong>{currency.format(Number(closeValidation.financialSummary.salesCosts))}</strong> ·
+              Ganancia ventas: <strong>{currency.format(Number(closeValidation.financialSummary.salesGain))}</strong>
+            </Typography>
+            <Typography>
+              Ganancia total consolidada: <strong>{currency.format(Number(closeValidation.financialSummary.gain))}</strong> ·
+              Ganancia asignada: <strong>{currency.format(Number(closeValidation.assignedGain))}</strong>
+            </Typography>
+            {closeValidation.pendingParticipants.length > 0 && (
+              <Alert severity="error">Saldos de participantes pendientes: {closeValidation.pendingParticipants.map((item) => `${item.name}: ${currency.format(item.balance)}`).join(" · ")}</Alert>
+            )}
+            {closeValidation.pendingSales.length > 0 && (
+              <Alert severity="error">Saldos de ventas pendientes: {closeValidation.pendingSales.map((item) => `${item.product}: ${currency.format(item.balance)}`).join(" · ")}</Alert>
+            )}
+          </>}
+          <FormControlLabel
+            control={<Checkbox checked={closeConfirmation} onChange={(event) => setCloseConfirmation(event.target.checked)} />}
+            label="Confirmo que todos los ingresos, gastos, ventas y movimientos de esta actividad están registrados."
+          />
+          <TextField
+            label="Observaciones del cierre" multiline minRows={2} inputProps={{ maxLength: 2000 }}
+            value={closeObservations} onChange={(event) => setCloseObservations(event.target.value)}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setCloseDialogOpen(false)} disabled={saving}>Cancelar</Button>
+          <Button variant="contained" color="warning" onClick={confirmActivityClosure}
+            disabled={saving || !closeValidation?.canClose || !closeConfirmation}>
+            {saving ? "Cerrando..." : "Confirmar cierre"}
+          </Button>
+        </DialogActions>
       </Dialog>
       {salesActivity && <ActivitySales activity={salesActivity} isAdmin={isAdmin} onClose={() => setSalesActivity(null)} onChanged={load} />}
     </Box>

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertRaffleCanReopen, findRaffleMatches, resolveRaffleSelection } from "./raffle-results.js";
+import { assertRaffleCanReopen, findRaffleMatches, rafflePaymentTiming, resolveLatePaymentLiquidationDecisions, resolveRaffleSelection } from "./raffle-results.js";
 
 const entries = [
   { memberId: "exact", member: { id: "exact", raffleNumber: "5874", createdAt: "2026-02-01T08:00:00Z" } },
@@ -8,6 +8,24 @@ const entries = [
   { memberId: "suffix-b", member: { id: "suffix-b", raffleNumber: "1274", createdAt: "2026-02-01T07:00:00Z" } },
   { memberId: "prefix", member: { id: "prefix", raffleNumber: "5812", createdAt: "2026-02-01T06:00:00Z" } }
 ];
+
+test("raffle payments on the exact deadline qualify and later payments do not", () => {
+  const deadline = "2026-05-28T12:00:00.000Z";
+  assert.deepEqual(rafflePaymentTiming(deadline, deadline), { eligible: true, late: false, daysLate: 0 });
+  assert.deepEqual(rafflePaymentTiming("2026-05-28T12:00:01.000Z", deadline), { eligible: false, late: true, daysLate: 1 });
+  assert.deepEqual(rafflePaymentTiming(null, deadline), { eligible: false, late: false, daysLate: 0 });
+});
+
+test("late raffle payments require one annual liquidation decision and preserve it on later draws", () => {
+  const latePayments = [{ memberId: "member-1", member: { firstName: "Ana", lastName: "Socio" } }];
+  assert.throws(() => resolveLatePaymentLiquidationDecisions(latePayments, new Map()), /Seleccione si Ana Socio/);
+  assert.deepEqual(resolveLatePaymentLiquidationDecisions(latePayments, new Map(), { "member-1": false }), [
+    { entry: latePayments[0], include: false }
+  ]);
+  const existing = new Map([["member-1", { metadata: { include: false } }]]);
+  assert.deepEqual(resolveLatePaymentLiquidationDecisions(latePayments, existing, {}), []);
+  assert.throws(() => resolveLatePaymentLiquidationDecisions(latePayments, existing, { "member-1": true }), { status: 409 });
+});
 
 test("raffle matching supports first and last two or three digits", () => {
   assert.deepEqual(findRaffleMatches(entries, "5874", "FIRST_2").map(({ memberId }) => memberId), ["exact", "prefix"]);

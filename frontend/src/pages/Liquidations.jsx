@@ -413,7 +413,9 @@ export default function Liquidations() {
               <TableRow>{previewColumns.map(([key, label]) => <TableCell key={key}>{label}</TableCell>)}</TableRow>
             </TableHead>
             <TableBody>{preview.items.map((item) => <TableRow key={item.memberId}>
-              <TableCell>{item.member.firstName} {item.member.lastName}</TableCell>
+              <TableCell>{item.member.firstName} {item.member.lastName}
+                {item.liquidationIncluded === false && <Typography variant="caption" display="block" color="error">Excluido de la liquidación anual</Typography>}
+              </TableCell>
               {previewColumns.map(([key]) => <TableCell key={key} align="right" sx={key.startsWith("total") || key === "finalAmount" ? { fontWeight: 700 } : undefined}>
                 {percentageFields.has(key) ? `${item[key] || "0.00"}%` : pointFields.has(key) ? `${item[key] || "0.00"} pts` : money(item[key])}
               </TableCell>)}
@@ -470,6 +472,7 @@ export default function Liquidations() {
           {item.distributionConfigSnapshot?.concepts
             ? Object.entries(item.distributionConfigSnapshot.concepts).map(([concept, settings]) => `${conceptLabels[concept] || concept}: ${methodLabels[settings.method] || settings.method}`).join(" · ")
             : "Histórico sin configuración"}
+          {item.distributionDetails?.liquidationIncluded === false && <Typography variant="caption" display="block" color="error">Excluido de la liquidación anual</Typography>}
           {item.calculatedAt && <Typography variant="caption" display="block">Calculada: {new Date(item.calculatedAt).toLocaleString("es-CO")}</Typography>}
         </TableCell>}
         {historyColumns.map(([key]) => <TableCell key={key} align="right">

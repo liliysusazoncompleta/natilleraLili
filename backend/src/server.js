@@ -29,7 +29,7 @@ import {
   saveSettlement
 } from "./liquidation.js";
 import { normalizeLiquidationConfig } from "./liquidation-distribution.js";
-import { allocateInitialSalePayment, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials } from "./activity-finance.js";
+import { allocateInitialSalePayment, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, inspectActivityClosure, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials } from "./activity-finance.js";
 import { activitySalesScope, canManageActivitySales } from "./activity-sales-access.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
@@ -45,7 +45,7 @@ import {
   projectRaffleDistribution,
   sumRaffleAmounts
 } from "./raffle-finance.js";
-import { assertRaffleCanReopen, assertRaffleVigenciaOpen, findRaffleMatches, raffleComparisonMethods, resolveRaffleSelection } from "./raffle-results.js";
+import { assertRaffleCanReopen, assertRaffleVigenciaOpen, findRaffleMatches, raffleComparisonMethods, rafflePaymentTiming, resolveLatePaymentLiquidationDecisions, resolveRaffleSelection } from "./raffle-results.js";
 
 const app = express();
 const prisma = new PrismaClient();
@@ -266,6 +266,40 @@ async function recalculateActivityGains(tx, activity) {
       data: { gain }
     });
   }
+}
+
+async function assertActivityOpen(tx, activity) {
+  if (activity.vigencia?.status !== "ABIERTA") {
+    const error = new Error("La vigencia de esta actividad no está abierta");
+    error.status = 409;
+    throw error;
+  }
+  const closure = await tx.auditLog.findFirst({
+    where: { entity: "activity", entityId: activity.id, action: "ACTIVITY_CLOSED" },
+    select: { id: true }
+  });
+  if (closure) {
+    const error = new Error("La actividad está cerrada y solo se permite su consulta histórica");
+    error.status = 409;
+    throw error;
+  }
+}
+
+async function loadActivityClosureContext(tx, activityId) {
+  return tx.activity.findFirst({
+    where: { id: activityId, deletedAt: null },
+    include: {
+      vigencia: { select: { status: true } },
+      participants: {
+        include: { member: { select: { firstName: true, lastName: true } }, payments: true },
+        orderBy: { member: { lastName: "asc" } }
+      },
+      sales: {
+        include: { member: { select: { firstName: true, lastName: true } }, payments: true },
+        orderBy: { createdAt: "asc" }
+      }
+    }
+  });
 }
 
 function parseActivityProduct(body) {
@@ -1907,6 +1941,7 @@ app.get("/api/actividades", requirePermission("actividades", "consultar"), async
         orderBy: { date: "desc" },
         include: {
           vigencia: true,
+          sales: req.user.role === "ADMINISTRADOR" ? { select: { quantity: true, unitCost: true, unitPrice: true } } : undefined,
           participants: {
             where: req.user.role === "SOCIO" ? { memberId: req.memberId } : undefined,
             include: {
@@ -1922,8 +1957,21 @@ app.get("/api/actividades", requirePermission("actividades", "consultar"), async
       }),
       prisma.activity.count({ where })
     ]);
+    const closureEvents = items.length ? await prisma.auditLog.findMany({
+      where: { entity: "activity", action: "ACTIVITY_CLOSED", entityId: { in: items.map(({ id }) => id) } },
+      orderBy: { createdAt: "desc" },
+      select: { entityId: true, createdAt: true }
+    }) : [];
+    const closedAtByActivityId = new Map();
+    for (const event of closureEvents) {
+      if (!closedAtByActivityId.has(event.entityId)) closedAtByActivityId.set(event.entityId, event.createdAt);
+    }
     const withBalances = items.map((activity) => ({
       ...activity,
+      closedAt: closedAtByActivityId.get(activity.id) || null,
+      ...(req.user.role === "ADMINISTRADOR"
+        ? { financialSummary: summarizeActivityFinancials(activity, activity.sales || []) }
+        : {}),
       participants: activity.participants.map((participant) => {
         const balance = calculateParticipantBalance(
           activity.participantCost,
@@ -1943,13 +1991,75 @@ app.get("/api/actividades", requirePermission("actividades", "consultar"), async
     const visibleActivities = await applyFieldPermissions(req.user.role, "actividades", withBalances);
     const itemsWithCapabilities = visibleActivities.map((activity, index) => ({
       ...activity,
+      closedAt: withBalances[index].closedAt,
       ...(req.user.role === "ADMINISTRADOR" && withBalances[index].vigencia
         ? { vigencia: { ...activity.vigencia, status: withBalances[index].vigencia.status } }
         : {}),
-      canManageSales: canManageActivitySales(req.user.role, withBalances[index].vigencia?.status)
+      canManageSales: !withBalances[index].closedAt && canManageActivitySales(req.user.role, withBalances[index].vigencia?.status)
     }));
     res.json({ items: itemsWithCapabilities, total, page: p.page, pageSize: p.pageSize });
   } catch (error) { next(error); }
+});
+
+app.get("/api/actividades/:id/cierre/validar", requirePermission("actividades", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    const activity = await loadActivityClosureContext(prisma, req.params.id);
+    if (!activity) return res.status(404).json({ error: "Actividad no encontrada" });
+    await assertActivityOpen(prisma, activity);
+    res.set("Cache-Control", "private, no-store").json({
+      activityId: activity.id,
+      activityName: activity.name,
+      ...inspectActivityClosure(activity)
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
+app.post("/api/actividades/:id/cerrar", requirePermission("actividades", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    const observations = String(req.body.observations || "").trim();
+    if (observations.length > 2000) return res.status(400).json({ error: "Las observaciones no pueden superar 2000 caracteres" });
+    if (req.body.confirmOperationalCompleteness !== true) {
+      return res.status(400).json({ error: "Confirme que los ingresos, gastos, ventas y movimientos están completos" });
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      let activity = await loadActivityClosureContext(tx, req.params.id);
+      if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
+      await assertActivityOpen(tx, activity);
+      await recalculateActivityGains(tx, activity);
+      activity = await loadActivityClosureContext(tx, req.params.id);
+      const validation = inspectActivityClosure(activity);
+      if (!validation.canClose) {
+        const error = new Error("No se puede cerrar la actividad hasta resolver las validaciones pendientes");
+        error.status = 409;
+        error.closure = validation;
+        throw error;
+      }
+      const event = await audit(req, "ACTIVITY_CLOSED", "activity", activity.id, {
+        status: "CERRADA",
+        participantCount: validation.participantCount,
+        directIncome: validation.financialSummary.directIncome,
+        directCosts: validation.financialSummary.directCosts,
+        activityGain: validation.financialSummary.activityGain,
+        salesIncome: validation.financialSummary.salesIncome,
+        salesCosts: validation.financialSummary.salesCosts,
+        salesGain: validation.financialSummary.salesGain,
+        totalIncome: validation.financialSummary.totalIncome,
+        totalCosts: validation.financialSummary.totalCosts,
+        totalGain: validation.financialSummary.gain,
+        assignedGain: validation.assignedGain,
+        observations,
+        operationalCompletenessConfirmed: true
+      }, tx);
+      return { closedAt: event.createdAt, closure: validation };
+    }, { isolationLevel: "Serializable" });
+    res.json(result);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message, ...(error.closure ? { closure: error.closure } : {}) });
+    next(error);
+  }
 });
 
 function requireActivityProductClient(_req, res, next) {
@@ -1974,7 +2084,7 @@ app.post("/api/actividades/:id/productos", requirePermission("actividades", "edi
     const product = await prisma.$transaction(async (tx) => {
       const activity = await tx.activity.findFirst({ where: { id: req.params.id, deletedAt: null }, include: { vigencia: true } });
       if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
-      if (activity.vigencia.status !== "ABIERTA") { const error = new Error("La vigencia no está abierta"); error.status = 409; throw error; }
+      await assertActivityOpen(tx, activity);
       return tx.activityProduct.create({ data: { ...data, activityId: activity.id } });
     }, { isolationLevel: "Serializable" });
     await audit(req, "CREATE", "activity_product", product.id, { activityId: req.params.id, ...data });
@@ -1994,7 +2104,7 @@ app.put("/api/actividades/:id/productos/:productId", requirePermission("activida
         include: { activity: { include: { vigencia: true } } }
       });
       if (!existing) { const error = new Error("Producto no encontrado"); error.status = 404; throw error; }
-      if (existing.activity.vigencia.status !== "ABIERTA") { const error = new Error("La vigencia no está abierta"); error.status = 409; throw error; }
+      await assertActivityOpen(tx, existing.activity);
       return tx.activityProduct.update({ where: { id: existing.id }, data });
     }, { isolationLevel: "Serializable" });
     await audit(req, "UPDATE", "activity_product", product.id, { activityId: req.params.id, ...data });
@@ -2078,7 +2188,7 @@ app.post("/api/actividades/:id/ventas", requirePermission("actividades", "editar
     const sales = await prisma.$transaction(async (tx) => {
       const activity = await tx.activity.findFirst({ where: { id: req.params.id, deletedAt: null }, include: { vigencia: true } });
       if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
-      if (activity.vigencia.status !== "ABIERTA") { const error = new Error("La vigencia no está abierta"); error.status = 409; throw error; }
+      await assertActivityOpen(tx, activity);
       const member = await tx.member.findFirst({ where: { id: req.body.memberId, vigenciaId: activity.vigenciaId, status: "ACTIVO", deletedAt: null } });
       if (!member) { const error = new Error("El comprador debe ser un socio activo de la vigencia"); error.status = 400; throw error; }
       const productIds = [...new Set(requestedItems.map((item) => item.productId))];
@@ -2153,7 +2263,7 @@ app.put("/api/actividades/:id/ventas/:saleId", requirePermission("actividades", 
         include: { activity: { include: { vigencia: true } }, payments: true }
       });
       if (!sale) { const error = new Error("Venta no encontrada"); error.status = 404; throw error; }
-      if (sale.activity.vigencia.status !== "ABIERTA") { const error = new Error("La vigencia no está abierta"); error.status = 409; throw error; }
+      await assertActivityOpen(tx, sale.activity);
       const quantity = parseSaleQuantity(req.body.quantity, sale.unitCost, sale.unitPrice);
       const paid = calculateParticipantBalance(0, sale.payments.map((payment) => payment.amount)).amountPaid;
       if (calculateSaleTotals({ quantity, unitCost: sale.unitCost, unitPrice: sale.unitPrice }).price < paid) { const error = new Error("El valor de la venta no puede ser menor que los abonos registrados"); error.status = 409; throw error; }
@@ -2181,9 +2291,7 @@ app.delete("/api/actividades/:id/ventas/:saleId", requirePermission("actividades
         }
       });
       if (!sale) { const error = new Error("Venta no encontrada"); error.status = 404; throw error; }
-      if (sale.activity.vigencia.status !== "ABIERTA") {
-        const error = new Error("No se puede eliminar una venta de una vigencia cerrada"); error.status = 409; throw error;
-      }
+      await assertActivityOpen(tx, sale.activity);
       for (const payment of sale.payments) {
         await audit(req, "DELETE", "activity_sale_payment", payment.id, {
           saleId: sale.id, amount: String(payment.amount), paidAt: payment.paidAt.toISOString(),
@@ -2220,7 +2328,7 @@ app.post("/api/actividades/:id/ventas/:saleId/abonos", requirePermission("activi
         include: { payments: true, activity: { include: { vigencia: true } } }
       });
       if (!sale) { const error = new Error("Venta no encontrada"); error.status = 404; throw error; }
-      if (sale.activity.vigencia.status !== "ABIERTA") { const error = new Error("La vigencia no está abierta"); error.status = 409; throw error; }
+      await assertActivityOpen(tx, sale.activity);
       const balance = saleWithBalance(sale).balance;
       if (amount > balance) { const error = new Error(`El abono supera el saldo pendiente de ${balance}`); error.status = 400; throw error; }
       return tx.activitySalePayment.create({ data: {
@@ -2252,9 +2360,7 @@ app.patch("/api/actividades/:id/ventas/:saleId/abonos/:paymentId", requirePermis
         }
       });
       if (!sale) { const error = new Error("Venta no encontrada"); error.status = 404; throw error; }
-      if (sale.activity.vigencia.status !== "ABIERTA") {
-        const error = new Error("No se pueden modificar abonos después del cierre de la vigencia"); error.status = 409; throw error;
-      }
+      await assertActivityOpen(tx, sale.activity);
       const payment = sale.payments.find((entry) => entry.id === req.params.paymentId);
       if (!payment) { const error = new Error("Abono no encontrado"); error.status = 404; throw error; }
       const balance = participantBalanceWithoutPayment(calculateSaleTotals(sale).price, sale.payments, payment.id);
@@ -2298,9 +2404,7 @@ app.delete("/api/actividades/:id/ventas/:saleId/abonos/:paymentId", requirePermi
         }
       });
       if (!sale) { const error = new Error("Venta no encontrada"); error.status = 404; throw error; }
-      if (sale.activity.vigencia.status !== "ABIERTA") {
-        const error = new Error("No se pueden eliminar abonos después del cierre de la vigencia"); error.status = 409; throw error;
-      }
+      await assertActivityOpen(tx, sale.activity);
       const payment = sale.payments[0];
       if (!payment) { const error = new Error("Abono no encontrado"); error.status = 404; throw error; }
       await tx.activitySalePayment.delete({ where: { id: payment.id } });
@@ -2409,11 +2513,7 @@ app.patch("/api/actividades/:id", requirePermission("actividades", "editar"), re
         error.status = 404;
         throw error;
       }
-      if (existing.vigencia.status !== "ABIERTA") {
-        const error = new Error("No se puede modificar una actividad de una vigencia cerrada");
-        error.status = 409;
-        throw error;
-      }
+      await assertActivityOpen(tx, existing);
       const participantCost = data.participantCost ?? Number(existing.participantCost);
       if (participantCost < Number(existing.participantCost)) {
         const payments = await tx.activityParticipantPayment.findMany({
@@ -2456,11 +2556,7 @@ app.put("/api/actividades/:id/participantes", requirePermission("actividades", "
         error.status = 404;
         throw error;
       }
-      if (activity.vigencia.status !== "ABIERTA") {
-        const error = new Error("No se pueden modificar participantes de una actividad en una vigencia cerrada");
-        error.status = 409;
-        throw error;
-      }
+      await assertActivityOpen(tx, activity);
       const members = memberIds.length
         ? await tx.member.findMany({
           where: { id: { in: memberIds }, vigenciaId: activity.vigenciaId, status: "ACTIVO", deletedAt: null },
@@ -2533,11 +2629,7 @@ app.post("/api/actividades/:id/participantes/:memberId/abonos", requirePermissio
         error.status = 404;
         throw error;
       }
-      if (activity.vigencia.status !== "ABIERTA") {
-        const error = new Error("No se pueden registrar abonos después del cierre de la vigencia");
-        error.status = 409;
-        throw error;
-      }
+      await assertActivityOpen(tx, activity);
       const participant = activity.participants[0];
       if (!participant) {
         const error = new Error("El socio no está registrado como participante de esta actividad");
@@ -2599,9 +2691,7 @@ app.patch("/api/actividades/:id/participantes/:memberId/abonos/:paymentId", requ
         }
       });
       if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
-      if (activity.vigencia.status !== "ABIERTA") {
-        const error = new Error("No se pueden modificar abonos después del cierre de la vigencia"); error.status = 409; throw error;
-      }
+      await assertActivityOpen(tx, activity);
       const participant = activity.participants[0];
       if (!participant) { const error = new Error("El socio no está registrado como participante de esta actividad"); error.status = 404; throw error; }
       const payment = participant.payments.find((entry) => entry.id === req.params.paymentId);
@@ -2650,9 +2740,7 @@ app.delete("/api/actividades/:id/participantes/:memberId/abonos/:paymentId", req
         }
       });
       if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
-      if (activity.vigencia.status !== "ABIERTA") {
-        const error = new Error("No se pueden eliminar abonos después del cierre de la vigencia"); error.status = 409; throw error;
-      }
+      await assertActivityOpen(tx, activity);
       const payment = activity.participants[0]?.payments[0];
       if (!payment) { const error = new Error("Abono no encontrado"); error.status = 404; throw error; }
       await tx.activityParticipantPayment.delete({ where: { id: payment.id } });
@@ -2885,6 +2973,16 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
       })
       : [];
     const membersWithVigenciaSavings = new Set(savingsByMember.map(({ memberId, vigenciaId }) => `${memberId}:${vigenciaId}`));
+    const liquidationDecisionEvents = new Map();
+    for (const vigenciaId of new Set(months.map((month) => month.program.vigenciaId))) {
+      const memberIds = months.filter((month) => month.program.vigenciaId === vigenciaId)
+        .flatMap((month) => month.entries.map(({ memberId }) => memberId));
+      const decisions = await loadRaffleLiquidationDecisions(
+        prisma,
+        memberIds.map((memberId) => raffleLiquidationDecisionId(vigenciaId, memberId))
+      );
+      for (const [decisionId, event] of decisions) liquidationDecisionEvents.set(decisionId, event);
+    }
     const items = months.map((month) => {
       if (month.monthlyAmount == null) {
         const error = new Error("El cliente Prisma no incluye el valor mensual por sorteo. Detenga el backend, ejecute prisma:generate y reinícielo.");
@@ -2897,13 +2995,20 @@ app.get("/api/rifas-mensuales", requirePermission("rifas", "consultar"), async (
         const member = entry.member;
         const hasVigenciaSavings = membersWithVigenciaSavings.has(`${entry.memberId}:${month.program.vigenciaId}`);
         const isEligibleRole = member.role === "SOCIO" || (member.role === "ADMINISTRADOR" && hasVigenciaSavings);
-        const isPaidOnTime = Boolean(entry.paidAt && entry.paidAt < month.drawAt);
+        const paymentTiming = rafflePaymentTiming(entry.paidAt, month.drawAt);
+        const isPaidOnTime = paymentTiming.eligible && Boolean(entry.paidAt);
         const discount = Number(entry.discountedAmount);
+        const liquidationDecision = liquidationDecisionEvents.get(raffleLiquidationDecisionId(month.program.vigenciaId, entry.memberId));
         return {
           ...entry,
           member: { ...member, hasVigenciaSavings },
-          status: isPaidOnTime ? "PAGADO" : discount >= Number(entry.amount) ? "DESCONTADO" : discount > 0 ? "DESCUENTO PARCIAL" : entry.paidAt ? "PAGO FUERA DE PLAZO" : "PENDIENTE",
-          eligible: Boolean(isPaidOnTime && member.status === "ACTIVO" && member.vigenciaId === month.program.vigenciaId && isEligibleRole && !member.deletedAt)
+          status: paymentTiming.late ? "PAGO FUERA DE PLAZO" : isPaidOnTime ? "PAGADO" : discount >= Number(entry.amount) ? "DESCONTADO" : discount > 0 ? "DESCUENTO PARCIAL" : "PENDIENTE",
+          daysLate: paymentTiming.daysLate,
+          eligible: Boolean(isPaidOnTime && member.status === "ACTIVO" && member.vigenciaId === month.program.vigenciaId && isEligibleRole && !member.deletedAt),
+          ...(req.user.role === "ADMINISTRADOR" && paymentTiming.late ? {
+            liquidationIncluded: liquidationDecision?.metadata?.include ?? null,
+            liquidationDecisionAt: liquidationDecision?.createdAt || null
+          } : {})
         };
       });
       return {
@@ -3157,6 +3262,25 @@ app.patch("/api/rifas-mensuales/:id/fecha", requirePermission("rifas", "editar")
   }
 });
 
+function raffleLiquidationDecisionId(vigenciaId, memberId) {
+  return `${vigenciaId}:${memberId}`;
+}
+
+async function loadRaffleLiquidationDecisions(tx, entityIds) {
+  const ids = [...new Set(entityIds)];
+  if (!ids.length) return new Map();
+  const events = await tx.auditLog.findMany({
+    where: { entity: "raffle_liquidation", action: "RAFFLE_LIQUIDATION_DECISION", entityId: { in: ids } },
+    orderBy: { createdAt: "desc" },
+    select: { entityId: true, metadata: true, createdAt: true }
+  });
+  const decisions = new Map();
+  for (const event of events) {
+    if (!decisions.has(event.entityId)) decisions.set(event.entityId, event);
+  }
+  return decisions;
+}
+
 async function loadMonthlyRaffleDraw(tx, raffleMonthId, now) {
   const month = await tx.raffleMonth.findUnique({
     where: { id: raffleMonthId },
@@ -3187,28 +3311,40 @@ async function loadMonthlyRaffleDraw(tx, raffleMonthId, now) {
     error.status = 409;
     throw error;
   }
-  const eligibleEntries = await tx.raffleMemberPayment.findMany({
-    where: {
-      raffleMonthId: month.id,
-      paidAt: { not: null, lt: month.drawAt },
-      member: {
-        vigenciaId: month.program.vigenciaId,
-        status: "ACTIVO",
-        deletedAt: null,
-        OR: [
-          { role: "SOCIO" },
-          { role: "ADMINISTRADOR", savings: { some: { vigenciaId: month.program.vigenciaId, deletedAt: null } } }
-        ]
-      }
-    },
-    include: {
-      member: {
-        select: { id: true, firstName: true, lastName: true, raffleNumber: true, raffleNumberRegisteredAt: true, createdAt: true }
-      }
-    },
-    orderBy: [{ member: { lastName: "asc" } }, { member: { firstName: "asc" } }]
-  });
-  return { month, eligibleEntries };
+  const [eligibleEntries, lateEntries] = await Promise.all([
+    tx.raffleMemberPayment.findMany({
+      where: {
+        raffleMonthId: month.id,
+        paidAt: { not: null, lte: month.drawAt },
+        member: {
+          vigenciaId: month.program.vigenciaId,
+          status: "ACTIVO",
+          deletedAt: null,
+          OR: [
+            { role: "SOCIO" },
+            { role: "ADMINISTRADOR", savings: { some: { vigenciaId: month.program.vigenciaId, deletedAt: null } } }
+          ]
+        }
+      },
+      include: {
+        member: {
+          select: { id: true, firstName: true, lastName: true, raffleNumber: true, raffleNumberRegisteredAt: true, createdAt: true }
+        }
+      },
+      orderBy: [{ member: { lastName: "asc" } }, { member: { firstName: "asc" } }]
+    }),
+    tx.raffleMemberPayment.findMany({
+      where: { raffleMonthId: month.id, paidAt: { gt: month.drawAt }, annulledAt: null },
+      include: { member: { select: { id: true, firstName: true, lastName: true } } },
+      orderBy: [{ member: { lastName: "asc" } }, { member: { firstName: "asc" } }]
+    })
+  ]);
+  const decisionEvents = await loadRaffleLiquidationDecisions(tx, lateEntries.map(({ memberId }) => raffleLiquidationDecisionId(month.program.vigenciaId, memberId)));
+  const liquidationDecisions = new Map(lateEntries.map(({ memberId }) => [
+    memberId,
+    decisionEvents.get(raffleLiquidationDecisionId(month.program.vigenciaId, memberId)) || null
+  ]));
+  return { month, eligibleEntries, lateEntries, liquidationDecisions };
 }
 
 function prepareMonthlyRafflePreview({ eligibleEntries, winningNumber, comparisonMethod, allowMultipleWinners, tieBreakMode, manualWinnerMemberId, selectedWinnerMemberId }) {
@@ -3256,6 +3392,15 @@ function monthlyRaffleContextFingerprint(context, preview, administrators) {
       memberCreatedAt: member.createdAt.toISOString()
     }))
     .sort((left, right) => left.id.localeCompare(right.id));
+  const lateEntries = context.lateEntries
+    .map(({ id, memberId, amount, paidAt }) => ({
+      id,
+      memberId,
+      amount: String(amount),
+      paidAt: paidAt?.toISOString() || null,
+      liquidationIncluded: context.liquidationDecisions.get(memberId)?.metadata?.include ?? null
+    }))
+    .sort((left, right) => left.id.localeCompare(right.id));
   const matches = preview.matches.map(({ memberId, member, matchingPositions }) => ({
     memberId,
     raffleNumber: member.raffleNumber,
@@ -3263,6 +3408,7 @@ function monthlyRaffleContextFingerprint(context, preview, administrators) {
   }));
   return crypto.createHash("sha256").update(JSON.stringify({
     eligibleEntries,
+    lateEntries,
     matches,
     allowMultipleWinners: context.month.program.vigencia.allowMultipleRaffleWinners,
     raffleCommissionPercent: String(context.month.program.vigencia.raffleCommissionPercent),
@@ -3345,6 +3491,16 @@ app.post("/api/rifas-mensuales/:id/prevalidar", requirePermission("rifas", "apro
         : [];
       return {
         ...preview,
+        latePayments: context.lateEntries.map((entry) => ({
+          id: entry.id,
+          memberId: entry.memberId,
+          member: entry.member,
+          amount: String(entry.amount),
+          deadline: context.month.drawAt,
+          paidAt: entry.paidAt,
+          daysLate: rafflePaymentTiming(entry.paidAt, context.month.drawAt).daysLate,
+          liquidationIncluded: context.liquidationDecisions.get(entry.memberId)?.metadata?.include ?? null
+        })),
         collectedAmount,
         previewToken: signMonthlyRafflePreview(req.params.id, preview, req.body.tieBreakMode, req.body.manualWinnerMemberId, context, administrators, now)
       };
@@ -3480,6 +3636,14 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
         error.status = 409;
         throw error;
       }
+      const requestedDecisions = req.body.liquidationDecisions && typeof req.body.liquidationDecisions === "object" && !Array.isArray(req.body.liquidationDecisions)
+        ? req.body.liquidationDecisions
+        : {};
+      const pendingLiquidationDecisions = resolveLatePaymentLiquidationDecisions(
+        context.lateEntries,
+        context.liquidationDecisions,
+        requestedDecisions
+      );
       const payout = calculateRaffleDistribution({
         collectedAmount,
         winners,
@@ -3517,6 +3681,31 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
         orderBy: { createdAt: "desc" },
         select: { metadata: true }
       });
+      for (const { entry, include } of pendingLiquidationDecisions) {
+        await audit(req, "RAFFLE_LIQUIDATION_DECISION", "raffle_liquidation",
+          raffleLiquidationDecisionId(context.month.program.vigenciaId, entry.memberId), {
+            vigenciaId: context.month.program.vigenciaId,
+            memberId: entry.memberId,
+            memberName: `${entry.member.firstName} ${entry.member.lastName}`.trim(),
+            include,
+            raffleMonthId: context.month.id,
+            amount: String(entry.amount),
+            deadline: context.month.drawAt.toISOString(),
+            paidAt: entry.paidAt.toISOString(),
+            daysLate: rafflePaymentTiming(entry.paidAt, context.month.drawAt).daysLate
+          }, tx);
+      }
+      const latePaymentSnapshot = context.lateEntries.map((entry) => ({
+        memberId: entry.memberId,
+        memberName: `${entry.member.firstName} ${entry.member.lastName}`.trim(),
+        amount: String(entry.amount),
+        deadline: context.month.drawAt.toISOString(),
+        paidAt: entry.paidAt.toISOString(),
+        daysLate: rafflePaymentTiming(entry.paidAt, context.month.drawAt).daysLate,
+        raffleParticipation: false,
+        liquidationIncluded: context.liquidationDecisions.get(entry.memberId)?.metadata?.include ??
+          pendingLiquidationDecisions.find(({ entry: pending }) => pending.memberId === entry.memberId)?.include ?? null
+      }));
       await audit(req, "RAFFLE_DRAW_CLOSED", "raffle_month", raffleMonth.id, {
         beforeState: "ABIERTO",
         afterState: "CERRADO",
@@ -3542,6 +3731,8 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
           raffleNumberRegisteredAt: member.raffleNumberRegisteredAt?.toISOString() || null,
           contributionAmount: String(amount)
         })),
+        latePayments: latePaymentSnapshot,
+        closingObservations: String(req.body.closingObservations || "").trim().slice(0, 2000),
         adminCommission: String(raffleMonth.adminCommission),
         distributions: raffleMonth.distributions.length
       }, tx);
@@ -4110,8 +4301,8 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       ]);
     } else if (reportId === "activity-financials") {
       title = "Ingresos, costos y ganancias por actividad";
-      columns = ["Actividad", "Fecha", "Ingresos directos", "Ingresos por ventas", "Ingresos totales", "Costos directos", "Costos de productos", "Costos totales", "Ganancia total"];
-      columnFields = ["activityName", "activityDate", "directIncome", "salesIncome", "totalIncome", "directCosts", "salesCosts", "totalCosts", "activityGain"];
+      columns = ["Actividad", "Fecha", "Ingresos actividad", "Gastos actividad", "Ganancia actividad", "Ingresos por ventas", "Costos de ventas", "Ganancia ventas", "Ingresos totales", "Costos totales", "Ganancia total"];
+      columnFields = ["activityName", "activityDate", "directIncome", "directCosts", "activityGain", "salesIncome", "salesCosts", "salesGain", "totalIncome", "totalCosts", "activityGain"];
       const activities = await prisma.activity.findMany({
         where: { deletedAt: null, ...vigenciaWhere },
         include: { sales: true },
@@ -4121,12 +4312,12 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
         activity,
         ...summarizeActivityFinancials(activity, activity.sales)
       }));
-      rows = summaries.map(({ activity, directIncome, salesIncome, totalIncome, directCosts, salesCosts, totalCosts, gain }) => [
-        activity.name, activity.date, directIncome, salesIncome, totalIncome, directCosts, salesCosts, totalCosts, gain
+      rows = summaries.map(({ activity, directIncome, directCosts, activityGain, salesIncome, salesCosts, salesGain, totalIncome, totalCosts, gain }) => [
+        activity.name, activity.date, directIncome, directCosts, activityGain, salesIncome, salesCosts, salesGain, totalIncome, totalCosts, gain
       ]);
       rows.push([
         "Total general", "",
-        ...["directIncome", "salesIncome", "totalIncome", "directCosts", "salesCosts", "totalCosts", "gain"]
+        ...["directIncome", "directCosts", "activityGain", "salesIncome", "salesCosts", "salesGain", "totalIncome", "totalCosts", "gain"]
           .map((field) => roundMoney(summaries.reduce((sum, item) => sum + item[field], 0)))
       ]);
     } else if (reportId === "personal") {
@@ -4157,7 +4348,8 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
     } else if (reportId === "liquidation") {
       title = "Liquidación anual";
       columns = ["Socio", "Ahorros", "Ganancia actividades", "Ganancia préstamos", "Ganancia rifas", "Comisión administrativa", "Ganancia total", "Descuentos aplicados", "Pendiente por pagar", "Valor neto final"];
-      columnFields = ["member", "savings", "activityGain", "loanGain", "raffleGain", "adminCommission", "totalGain", "totalDiscountsApplied", "totalPendingPayable", "finalAmount"];
+      columns.splice(1, 0, "Participación en liquidación");
+      columnFields = ["member", "liquidationParticipation", "savings", "activityGain", "loanGain", "raffleGain", "adminCommission", "totalGain", "totalDiscountsApplied", "totalPendingPayable", "finalAmount"];
       const liquidations = await prisma.liquidation.findMany({
       where: {
         ...(vigenciaId ? { vigenciaId } : {}),
@@ -4173,6 +4365,7 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       });
       rows = liquidations.filter((liquidation) => req.user.role === "ADMINISTRADOR" || liquidation.member?.role !== "ADMINISTRADOR").map((liquidation) => [
         liquidation.member ? `${liquidation.member.firstName} ${liquidation.member.lastName}` : "—",
+        liquidation.distributionDetails?.liquidationIncluded === false ? "Excluido" : "Incluido",
         Number(liquidation.savings),
         Number(liquidation.activityGain),
         Number(liquidation.loanGain),
@@ -4232,7 +4425,8 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
         pendingInterest: ["prestamos", "pendingInterest"]
       },
       liquidation: {
-        member: ["socios", "firstName"], savings: ["liquidaciones", "savings"], activityGain: ["liquidaciones", "activityGain"],
+        member: ["socios", "firstName"],
+        savings: ["liquidaciones", "savings"], activityGain: ["liquidaciones", "activityGain"],
         loanGain: ["liquidaciones", "loanGain"], raffleGain: ["liquidaciones", "raffleGain"],
         adminCommission: ["liquidaciones", "adminCommission"], totalGain: ["liquidaciones", "totalGain"],
         totalDiscountsApplied: ["liquidaciones", "totalDiscountsApplied"],
@@ -4257,8 +4451,8 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
         activityName: ["actividades", "name"], activityDate: ["actividades", "date"],
         directIncome: ["actividades", "income"], salesIncome: ["actividades", "sales"],
         totalIncome: ["actividades", "income"], directCosts: ["actividades", "costs"],
-        salesCosts: ["actividades", "sales"], totalCosts: ["actividades", "costs"],
-        activityGain: ["actividades", "gain"]
+        activityGain: ["actividades", "gain"], salesCosts: ["actividades", "sales"],
+        salesGain: ["actividades", "sales"], totalCosts: ["actividades", "costs"]
       }
     };
     const isReportFieldVisible = (field) => {
@@ -4715,15 +4909,16 @@ app.get("/api/liquidaciones/:vigenciaId/preview/export", requirePermission("liqu
       ["totalPendingPayable", "Total pendiente por pagar"],
       ["finalAmount", "Valor neto a entregar"]
     ];
-    const columns = ["Socio", ...financialColumns.map(([, label]) => label)];
+    const columns = ["Socio", "Participación en liquidación", ...financialColumns.map(([, label]) => label)];
     const rows = preview.items.map((item) => [
       `${item.member.firstName} ${item.member.lastName}`,
+      item.liquidationIncluded === false ? "Excluido" : "Incluido",
       ...financialColumns.map(([key]) => Number(item[key]))
     ]);
     const totals = financialColumns.map((_, columnIndex) =>
-      rows.reduce((sum, row) => sum + Number(row[columnIndex + 1] || 0), 0)
+      rows.reduce((sum, row) => sum + Number(row[columnIndex + 2] || 0), 0)
     );
-    const rowsWithTotals = [...rows, ["Totales generales", ...totals]];
+    const rowsWithTotals = [...rows, ["Totales generales", "", ...totals]];
     if (format === "excel" || format === "xlsx") {
       const buffer = createReportWorkbook({
         title: `Vista previa de liquidación ${preview.vigencia.year}`,
@@ -4756,6 +4951,7 @@ app.get("/api/liquidaciones/:vigenciaId/preview/export", requirePermission("liqu
     preview.items.forEach((item) => {
       if (doc.y > doc.page.height - 90) doc.addPage();
       doc.moveDown(0.5).font("Helvetica-Bold").fontSize(12).text(`${item.member.firstName} ${item.member.lastName}`);
+      if (item.liquidationIncluded === false) doc.font("Helvetica").fontSize(9).fillColor("#a00000").text("Participación en liquidación: Excluido").fillColor("#222222");
       financialColumns.forEach(([key, label]) => drawValue(label, item[key], key.startsWith("total") || key === "finalAmount"));
     });
     if (doc.y > doc.page.height - 100) doc.addPage();
@@ -4901,7 +5097,8 @@ app.delete("/api/:resource/:id", requireResourcePermission("eliminar"), requireA
         item = await prisma.$transaction(async (tx) => {
           const activity = await tx.activity.findFirst({ where: { id, deletedAt: null }, include: { vigencia: true, sales: { select: { id: true }, take: 1 } } });
           if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
-          if (activity.vigencia.status !== "ABIERTA" || activity.sales.length) {
+          await assertActivityOpen(tx, activity);
+          if (activity.sales.length) {
             const error = new Error("No se puede eliminar una actividad con ventas o de una vigencia cerrada"); error.status = 409; throw error;
           }
           return tx.activity.update({ where: { id }, data: { deletedAt: now, deletedBy } });

@@ -46,6 +46,8 @@ export default function Raffles() {
   const [tieBreakMode, setTieBreakMode] = useState("");
   const [manualWinnerMemberId, setManualWinnerMemberId] = useState("");
   const [drawPreview, setDrawPreview] = useState(null);
+  const [liquidationDecisions, setLiquidationDecisions] = useState({});
+  const [closingObservations, setClosingObservations] = useState("");
   const [correctionReason, setCorrectionReason] = useState("");
   const [correctionComments, setCorrectionComments] = useState("");
   const [drawDate, setDrawDate] = useState("");
@@ -206,6 +208,12 @@ export default function Raffles() {
         manualWinnerMemberId: options.manualWinnerMemberId ?? manualWinnerMemberId
       });
       setDrawPreview(data);
+      setLiquidationDecisions((current) => Object.fromEntries((data.latePayments || []).map((payment) => [
+        payment.memberId,
+        payment.liquidationIncluded == null
+          ? current[payment.memberId] ?? ""
+          : payment.liquidationIncluded ? "INCLUIR" : "EXCLUIR"
+      ])));
     } catch (err) {
       setError(err.response?.data?.error || "No fue posible prevalidar el sorteo");
     } finally {
@@ -224,6 +232,10 @@ export default function Raffles() {
         comparisonMethod,
         tieBreakMode,
         manualWinnerMemberId,
+        liquidationDecisions: Object.fromEntries(Object.entries(liquidationDecisions)
+          .filter(([, decision]) => decision === "INCLUIR" || decision === "EXCLUIR")
+          .map(([memberId, decision]) => [memberId, decision === "INCLUIR"])),
+        closingObservations,
         previewToken: drawPreview?.previewToken,
         correctionReason: selectedMonth.correctionReason || null,
         correctionComments: selectedMonth.correctionComments || null
@@ -283,6 +295,9 @@ export default function Raffles() {
   }
 
   const canCloseDraw = selectedMonth && !selectedMonth.finalizedAt && selectedVigencia?.status === "ABIERTA" && new Date() >= new Date(selectedMonth.drawAt);
+  const missingLateLiquidationDecision = Boolean(drawPreview?.latePayments?.some((payment) =>
+    payment.liquidationIncluded == null && !["INCLUIR", "EXCLUIR"].includes(liquidationDecisions[payment.memberId])
+  ));
   const ownEntry = selectedMonth?.entries?.[0];
 
   return (
@@ -369,6 +384,8 @@ export default function Raffles() {
                   setTieBreakMode("");
                   setManualWinnerMemberId("");
                   setDrawPreview(null);
+                  setLiquidationDecisions({});
+                  setClosingObservations("");
                   setDrawOpen(true);
                 }}>Cerrar sorteo</Button>
               )}
@@ -422,6 +439,7 @@ export default function Raffles() {
                   <TableCell>Pago</TableCell>
                   <TableCell>Fecha de pago</TableCell>
                   <TableCell>Participa</TableCell>
+                  {isAdmin && <TableCell>Liquidación anual</TableCell>}
                   <TableCell>Acciones</TableCell>
                 </TableRow></TableHead>
                 <TableBody>
@@ -431,6 +449,7 @@ export default function Raffles() {
                       <TableCell>{currency.format(Number(entry.amount))}</TableCell>
                       <TableCell>
                         {entry.status}
+                        {entry.daysLate > 0 && <Typography variant="caption" display="block" color="error">{entry.daysLate} día(s) de retraso</Typography>}
                         {Number(entry.discountedAmount) > 0 && (
                           <Typography variant="caption" display="block" color="text.secondary">
                             Descontado: {currency.format(Number(entry.discountedAmount))}
@@ -441,6 +460,9 @@ export default function Raffles() {
                       </TableCell>
                       <TableCell>{entry.paidAt ? new Date(entry.paidAt).toLocaleString("es-CO") : "—"}</TableCell>
                       <TableCell>{entry.eligible ? "Sí" : "No"}</TableCell>
+                      {isAdmin && <TableCell>{entry.status === "PAGO FUERA DE PLAZO"
+                        ? entry.liquidationIncluded == null ? "Pendiente de decisión" : entry.liquidationIncluded ? "Incluido" : "Excluido"
+                        : "—"}</TableCell>}
                       <TableCell>
                         {entry.paidAt && !selectedMonth.finalizedAt && selectedVigencia?.status === "ABIERTA" && (
                           <Button size="small" disabled={saving} onClick={() => openPaymentDate(entry)}>Modificar fecha</Button>
@@ -552,13 +574,13 @@ export default function Raffles() {
         </Box>
       </Dialog>
 
-      <Dialog open={drawOpen} onClose={() => !saving && setDrawOpen(false)} fullWidth maxWidth="sm">
+      <Dialog open={drawOpen} onClose={() => !saving && setDrawOpen(false)} fullWidth maxWidth="lg">
         <Box component="form" onSubmit={closeDraw}>
           <DialogTitle>Resultado del sorteo</DialogTitle>
           <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
             {error && <Alert severity="error">{error}</Alert>}
             <Alert severity="info">
-              Solo participan socios activos de esta vigencia con la cuota pagada antes de la fecha del sorteo. La comisión administrativa configurada se aplica antes de distribuir el premio.
+              Participan los socios activos que pagaron en o antes de la fecha y hora límite. Los pagos posteriores no participan, pero continúan registrados como ingresos de la natillera.
             </Alert>
             <TextField
               required
@@ -597,6 +619,40 @@ export default function Raffles() {
                     {entry.member.raffleNumberRegisteredAt && ` · Número registrado ${new Date(entry.member.raffleNumberRegisteredAt).toLocaleString("es-CO")}`}
                   </Typography>
                 )) : <Alert severity="warning">No hay coincidencias elegibles; el resto se distribuirá entre los participantes que pagaron a tiempo.</Alert>}
+                {drawPreview.latePayments?.length > 0 && <>
+                  <Alert severity="warning">
+                    Se encontraron socios con pagos realizados fuera del plazo establecido. No participarán en este sorteo; sus pagos ya registrados continúan siendo ingresos de la natillera. Indique si cada socio se incluye en la liquidación anual de esta vigencia.
+                  </Alert>
+                  <Box sx={{ overflowX: "auto" }}>
+                    <Table size="small">
+                      <TableHead><TableRow>
+                        <TableCell>Socio</TableCell><TableCell>Valor pagado</TableCell><TableCell>Fecha límite</TableCell>
+                        <TableCell>Fecha real</TableCell><TableCell>Días de retraso</TableCell><TableCell>Sorteo</TableCell><TableCell>Liquidación</TableCell>
+                      </TableRow></TableHead>
+                      <TableBody>{drawPreview.latePayments.map((payment) => (
+                        <TableRow key={payment.id}>
+                          <TableCell>{displayName(payment.member)}</TableCell>
+                          <TableCell>{currency.format(Number(payment.amount))}</TableCell>
+                          <TableCell>{new Date(payment.deadline).toLocaleString("es-CO")}</TableCell>
+                          <TableCell>{new Date(payment.paidAt).toLocaleString("es-CO")}</TableCell>
+                          <TableCell>{payment.daysLate}</TableCell>
+                          <TableCell>No participa</TableCell>
+                          <TableCell>
+                            <TextField select size="small" label="Incluir en liquidación" value={liquidationDecisions[payment.memberId] ?? ""}
+                              disabled={payment.liquidationIncluded != null}
+                              onChange={(event) => setLiquidationDecisions((current) => ({ ...current, [payment.memberId]: event.target.value }))}>
+                              <MenuItem value="INCLUIR">Incluir</MenuItem>
+                              <MenuItem value="EXCLUIR">Excluir</MenuItem>
+                            </TextField>
+                            {payment.liquidationIncluded != null && <Typography variant="caption" display="block">Decisión anual ya auditada</Typography>}
+                          </TableCell>
+                        </TableRow>
+                      ))}</TableBody>
+                    </Table>
+                  </Box>
+                  <TextField multiline minRows={2} label="Observaciones del cierre (opcional)" inputProps={{ maxLength: 2000 }}
+                    value={closingObservations} onChange={(event) => setClosingObservations(event.target.value)} />
+                </>}
                 {drawPreview.tieCandidates.length > 1 && (
                   <>
                     <Alert severity="warning">Persiste un empate después de comparar exactitud y antigüedad. Seleccione un desempate; la decisión quedará auditada.</Alert>
@@ -634,7 +690,7 @@ export default function Raffles() {
                   setTieBreakMode("");
                   setManualWinnerMemberId("");
                 }} disabled={saving}>Modificar datos</Button>
-                <Button type="submit" variant="contained" disabled={saving || drawPreview.selectionRule === "TIE_REQUIRES_DECISION"}>
+                <Button type="submit" variant="contained" disabled={saving || drawPreview.selectionRule === "TIE_REQUIRES_DECISION" || missingLateLiquidationDecision}>
                   {saving ? "Guardando..." : "Confirmar y cerrar sorteo"}
                 </Button>
               </>

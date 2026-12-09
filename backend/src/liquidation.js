@@ -118,7 +118,7 @@ export function calculateSettlement({
   members, savings, activities, payments, loans, fees, distributions, otherDebts = [],
   allVigenciaLoans = loans,
   rates = { activityCommissionPercent: 3, loanCommissionPercent: 3, raffleCommissionPercent: 3 },
-  distributionConfig, vigencia, calculatedAt = new Date()
+  distributionConfig, vigencia, calculatedAt = new Date(), excludedMemberIds = new Set()
 }) {
   if (!members.length) throw conflict("La vigencia no tiene socios activos para liquidar.");
   const liquidationConfig = normalizeLiquidationConfig(distributionConfig);
@@ -131,8 +131,9 @@ export function calculateSettlement({
     if (index === undefined && cents(saving.amount)) warnings.push(`Hay ahorros del socio ${saving.memberId} que no está activo en esta vigencia.`);
     if (index !== undefined) memberSavings[index] = sum([memberSavings[index], cents(saving.amount)]);
   }
+  const liquidationSavings = members.map((member, index) => excludedMemberIds.has(member.id) ? 0 : memberSavings[index]);
   const distributionMetrics = calculateDistributionMetrics({ members, savings, activities, vigencia, asOf: calculatedAt });
-  distributionMetrics.savings = memberSavings;
+  distributionMetrics.savings = liquidationSavings;
   const activityGross = members.map(() => 0);
   const activityDebt = members.map(() => 0);
   const salesDebt = members.map(() => 0);
@@ -198,11 +199,14 @@ export function calculateSettlement({
     }
   }
   const activityTotal = sum(activityGross);
+  const excludedActivityGain = sum(activityGross.flatMap((gain, index) => excludedMemberIds.has(members[index].id) ? [gain] : []));
+  const eligibleActivityTotal = activityTotal - excludedActivityGain;
   const totalRaffleDistribution = sum([...raffleGains, ...raffleAdmin]);
   const activityFinancials = activities.map((activity) => summarizeActivityFinancials(activity, activity.sales || []));
   const activityIncome = sum(activityFinancials.map((summary) => cents(summary.totalIncome)));
   const activityCosts = sum(activityFinancials.map((summary) => cents(summary.totalCosts)));
   const activityProfit = sum(activityFinancials.map((summary) => cents(summary.gain)));
+  const distributableActivityProfit = sum(activityFinancials.map((summary) => Math.max(0, cents(summary.gain))));
   const collectedInterest = sum(payments.map((payment) => cents(payment.interest)));
   const currentVigenciaId = members[0].vigenciaId;
   const currentLoans = loans.filter((loan) => !loan.vigenciaId || loan.vigenciaId === currentVigenciaId);
@@ -214,7 +218,7 @@ export function calculateSettlement({
   const loanRate = rates.loanCommissionPercent ?? 3;
   const raffleRate = rates.raffleCommissionPercent ?? 3;
   const activityCommission = commissionFor(activityIncome, activityRate);
-  const adminWeights = members.map((member) => member.role === "ADMINISTRADOR" ? 1 : 0);
+  const adminWeights = members.map((member) => member.role === "ADMINISTRADOR" && !excludedMemberIds.has(member.id) ? 1 : 0);
   const feeTotals = members.map((member) => sum(fees.filter((fee) => fee.memberId === member.id).map((fee) => Math.max(0, cents(fee.amount) - cents(fee.discountedAmount)))));
   const memberLoans = members.map((member) => loans.filter((loan) => loan.memberId === member.id));
   for (const loan of loans) {
@@ -236,11 +240,11 @@ export function calculateSettlement({
     seen.add(extraInterest);
     const interestTotal = sum([collectedInterest, extraInterest]);
     const profit = sum([activityProfit, interestTotal]);
-    const payableActivityCommission = Math.min(activityCommission, activityTotal);
+    const payableActivityCommission = Math.min(activityCommission, eligibleActivityTotal);
     const loanCommissionBase = Math.min(generatedInterest, interestTotal);
     const loanCommission = commissionFor(loanCommissionBase, loanRate);
     const payableLoanCommission = loanCommission;
-    if (activityCommission > activityTotal) warnings.push(`La comisión de actividades calculada (${money(activityCommission)}) supera la ganancia disponible (${money(activityTotal)}); ajuste los ingresos o costos antes de liquidar.`);
+    if (activityCommission > eligibleActivityTotal) warnings.push(`La comisión de actividades calculada (${money(activityCommission)}) supera la ganancia disponible para socios incluidos (${money(eligibleActivityTotal)}); ajuste la configuración antes de liquidar.`);
     if (loanCommission > interestTotal) warnings.push(`La comisión de préstamos calculada (${money(loanCommission)}) supera los intereses disponibles (${money(interestTotal)}); registre los intereses pendientes antes de liquidar.`);
     const annualCommission = sum([payableActivityCommission, payableLoanCommission]);
     if (annualCommission && !adminWeights.some(Boolean)) warnings.push("No hay socio administrador activo para recibir la comisión anual.");
@@ -249,14 +253,14 @@ export function calculateSettlement({
       || (loanMethod === "MIXED" && liquidationConfig.concepts.loans.proportionalPercent > 0)
       || (loanMethod === "HYBRID" && liquidationConfig.concepts.loans.savingsPercent > 0);
     if (interestTotal - payableLoanCommission > 0 && loanNeedsSavings && !memberSavings.some(Boolean)) warnings.push("No hay ahorros para repartir los intereses cobrados con el método seleccionado.");
-    const activityPool = activityTotal - payableActivityCommission;
+    const activityPool = eligibleActivityTotal - payableActivityCommission;
     const loanPool = interestTotal - payableLoanCommission;
     const activityMethod = liquidationConfig.concepts.activities.method;
     const activityParticipantIds = new Set(activities.flatMap((activity) =>
       (activity.participants || []).map((participant) => participant.memberId)
     ));
     const activeActivityParticipantIndices = members.flatMap((member, index) =>
-      activityParticipantIds.has(member.id) ? [index] : []
+      activityParticipantIds.has(member.id) && !excludedMemberIds.has(member.id) ? [index] : []
     );
     const activityShares = activityMethod === "NO_DISTRIBUTION"
       ? calculateConceptShares(
@@ -271,7 +275,7 @@ export function calculateSettlement({
         distributionMetrics,
         activityMethod === "EQUAL_PARTS"
           ? activeActivityParticipantIndices
-          : activityGross.flatMap((gain, index) => gain > 0 ? [index] : [])
+          : activityGross.flatMap((gain, index) => gain > 0 && !excludedMemberIds.has(members[index].id) ? [index] : [])
       );
     const loanShares = loanMethod === "NO_DISTRIBUTION"
       ? split(loanPool, memberSavings)
@@ -279,14 +283,17 @@ export function calculateSettlement({
         loanPool,
         liquidationConfig.concepts.loans,
         distributionMetrics,
-        members.map((_, index) => index)
+        members.flatMap((member, index) => excludedMemberIds.has(member.id) ? [] : [index])
       );
     const commissions = split(annualCommission, adminWeights);
     const activityCommissions = split(payableActivityCommission, adminWeights);
     const loanCommissions = split(payableLoanCommission, adminWeights);
     const planned = members.map((member, index) => {
-      const gains = sum([activityShares[index], loanShares[index], raffleGains[index], raffleAdmin[index], commissions[index]]);
-      const available = sum([memberSavings[index], gains]);
+      const liquidationIncluded = !excludedMemberIds.has(member.id);
+      const raffleMemberGain = liquidationIncluded ? raffleGains[index] : 0;
+      const raffleAdminGain = liquidationIncluded ? raffleAdmin[index] : 0;
+      const gains = sum([activityShares[index], loanShares[index], raffleMemberGain, raffleAdminGain, commissions[index]]);
+      const available = sum([liquidationSavings[index], gains]);
       const feeDiscount = Math.min(feeTotals[index], available);
       const loanDiscount = Math.min(loanTotals[index], available - feeDiscount);
       const activityPayments = allocateObligationPayments(activityDebtDetails[index], available - feeDiscount - loanDiscount);
@@ -306,12 +313,13 @@ export function calculateSettlement({
       const outstandingRaffle = feeTotals[index] - feeDiscount;
       const outstandingLoan = loanTotals[index] - loanDiscount;
       const outstandingOther = otherDebtTotals[index] - otherDebtDiscount;
-      const totalGain = sum([activityShares[index], loanShares[index], raffleGains[index], raffleAdmin[index], commissions[index]]);
+      const totalGain = gains;
       const totalPendingPayable = sum([outstandingRaffle, outstandingLoan, outstandingActivity, outstandingSales, outstandingOther]);
       return {
         memberId: member.id, member: { firstName: member.firstName, lastName: member.lastName, document: member.document },
-        roleSnapshot: member.role, savings: money(memberSavings[index]), activityGain: money(activityShares[index]),
-        loanGain: money(loanShares[index]), raffleGain: money(raffleGains[index]),
+        roleSnapshot: member.role, liquidationIncluded,
+        savings: money(liquidationSavings[index]), activityGain: money(activityShares[index]),
+        loanGain: money(loanShares[index]), raffleGain: money(raffleMemberGain),
         averageMonthlyBalance: money(distributionMetrics.averageMonthlyBalance[index]),
         seniorityPoints: (distributionMetrics.seniorityPoints[index] / 100).toFixed(2),
         contributionPoints: (distributionMetrics.contributionPoints[index] / 100).toFixed(2),
@@ -320,13 +328,14 @@ export function calculateSettlement({
           savings: "0.00",
           loans: participationPercent(loanShares[index], loanPool),
           activities: participationPercent(activityShares[index], activityPool),
-          raffles: participationPercent(sum([raffleGains[index], raffleAdmin[index]]), totalRaffleDistribution)
+          raffles: participationPercent(sum([raffleMemberGain, raffleAdminGain]), totalRaffleDistribution)
         },
         savingsParticipationPercent: "0.00",
         loanParticipationPercent: participationPercent(loanShares[index], loanPool),
         activityParticipationPercent: participationPercent(activityShares[index], activityPool),
-        raffleParticipationPercent: participationPercent(sum([raffleGains[index], raffleAdmin[index]]), totalRaffleDistribution),
+        raffleParticipationPercent: participationPercent(sum([raffleMemberGain, raffleAdminGain]), totalRaffleDistribution),
         distributionDetails: {
+          liquidationIncluded,
           averageMonthlyBalance: money(distributionMetrics.averageMonthlyBalance[index]),
           timeWeightedSavings: distributionMetrics.timeWeightedSavings[index].toString(),
           seniorityPoints: distributionMetrics.seniorityPoints[index],
@@ -336,11 +345,11 @@ export function calculateSettlement({
             savings: "0.00",
             loans: participationPercent(loanShares[index], loanPool),
             activities: participationPercent(activityShares[index], activityPool),
-            raffles: participationPercent(sum([raffleGains[index], raffleAdmin[index]]), totalRaffleDistribution)
+            raffles: participationPercent(sum([raffleMemberGain, raffleAdminGain]), totalRaffleDistribution)
           }
         },
-        adminCommission: money(sum([raffleAdmin[index], commissions[index]])),
-        raffleCommission: money(raffleAdmin[index]), annualCommission: money(commissions[index]),
+        adminCommission: money(sum([raffleAdminGain, commissions[index]])),
+        raffleCommission: money(raffleAdminGain), annualCommission: money(commissions[index]),
         activityCommission: money(activityCommissions[index]),
         loanCommission: money(loanCommissions[index]),
         raffleFeesDiscounted: money(feeDiscount), loanDebtDiscounted: money(loanDiscount),
@@ -368,10 +377,10 @@ export function calculateSettlement({
         }
       };
       const reconciliation = [
-        { concept: "activities", expected: activityProfit, calculated: sum([...activityShares, payableActivityCommission]) },
+        { concept: "activities", expected: distributableActivityProfit, calculated: sum([...activityShares, payableActivityCommission, excludedActivityGain]) },
         { concept: "loans", expected: interestTotal, calculated: sum([...loanShares, payableLoanCommission]) },
         { concept: "raffles", expected: totalRaffleDistribution, calculated: sum([...raffleGains, ...raffleAdmin]) },
-        { concept: "savings", expected: sum(memberSavings), calculated: sum(planned.map((item) => cents(item.savings))) },
+        { concept: "savings", expected: sum(liquidationSavings), calculated: sum(planned.map((item) => cents(item.savings))) },
         { concept: "totalGain", expected: sum(planned.map((item) => cents(item.totalGain))), calculated: sum(planned.map((item) => cents(item.totalGain))) },
         {
           concept: "finalAmount",
@@ -393,7 +402,7 @@ export function calculateSettlement({
         warnings.push(`Inconsistencia financiera: ${reconciliation.filter((check) => check.difference !== 0).map((check) => `${check.concept} ${money(check.difference)}`).join(", ")}. Actualice los registros antes de liquidar.`);
       }
       state = {
-        items: planned, totalSavings: money(sum(memberSavings)), totalProfit: money(profit),
+        items: planned, totalSavings: money(sum(liquidationSavings)), totalProfit: money(profit),
         commissionTotal: money(sum([payableActivityCommission, payableLoanCommission, sum(raffleAdmin)])),
         financialSummary: (() => {
           const loanPrincipal = sum(allVigenciaLoans.map((loan) => cents(loan.principal ?? "0.00")));
@@ -416,6 +425,8 @@ export function calculateSettlement({
           ), 0);
           return {
             totalAhorrado: money(sum(memberSavings)),
+            ahorrosIncluidosLiquidacion: money(sum(liquidationSavings)),
+            ahorrosExcluidosLiquidacion: money(sum(memberSavings) - sum(liquidationSavings)),
             activityIncomeDirect: money(sum(activities.map((activity) => cents(activity.income ?? "0.00")))),
             activitySalesIncome: money(sum(activityFinancials.map((summary) => cents(summary.salesIncome)))),
             activityIncome: money(activityIncome),
@@ -424,6 +435,7 @@ export function calculateSettlement({
             activityCosts: money(activityCosts),
             gananciasActividades: money(activityProfit),
             gananciasActividadesDistribuidas: money(sum(planned.map((item) => cents(item.activityGain)))),
+            gananciasActividadRetenidasPorExclusion: money(excludedActivityGain),
             comisionActividades: money(payableActivityCommission),
             gananciasPrestamos: money(sum(planned.map((item) => sum([cents(item.loanGain), cents(item.loanCommission)])))),
             interesesGenerados: money(generatedInterestTotal),
@@ -439,6 +451,7 @@ export function calculateSettlement({
             deudasPorConcepto: Object.fromEntries(Object.entries(debtByConcept).map(([key, amount]) => [key, money(amount)])),
             deudasPendientes: money(debtByConcept.total),
             sociosActivos: members.length,
+            sociosExcluidosLiquidacion: excludedMemberIds.size,
             prestamosActivos: allVigenciaLoans.filter((loan) => loan.status === "ACTIVO").length,
             prestamosFinalizados: allVigenciaLoans.filter((loan) => ["FINALIZADO", "PAGADO"].includes(loan.status)).length,
             prestamosCancelados: allVigenciaLoans.filter((loan) => cents(loan.balance ?? "0.00") === 0 && cents(loan.pendingInterest ?? "0.00") === 0).length,
@@ -484,7 +497,7 @@ export async function loadSettlement(tx, vigenciaId, { allowPending = false, all
   }
   if (vigencia.status === "LIQUIDADA" && !isClosed && !allowPending) throw conflict("La vigencia ya tiene una liquidación pendiente de aprobación.");
   if (!["ABIERTA", "LIQUIDADA", ...(allowClosed ? ["CERRADA"] : [])].includes(vigencia.status)) throw conflict("El estado de la vigencia no permite liquidar.");
-  const [members, savings, activities, payments, loans, allVigenciaLoans, otherDebts, fees, monthly, monthlyRaffles, legacy, openDraws, existing] = await Promise.all([
+  const [members, savings, activities, payments, loans, allVigenciaLoans, otherDebts, fees, monthly, monthlyRaffles, legacy, openDraws, existing, raffleLiquidationDecisions] = await Promise.all([
     tx.member.findMany({ where: { vigenciaId, status: "ACTIVO", deletedAt: null }, orderBy: { id: "asc" } }),
     tx.saving.findMany({ where: { vigenciaId, deletedAt: null, date: { lte: new Date() } }, orderBy: { id: "asc" } }),
     tx.activity.findMany({
@@ -504,12 +517,31 @@ export async function loadSettlement(tx, vigenciaId, { allowPending = false, all
     }),
     tx.raffle.findMany({ where: { vigenciaId, deletedAt: null }, include: { distributions: { orderBy: { id: "asc" } } }, orderBy: { id: "asc" } }),
     tx.raffleMonth.count({ where: { program: { vigenciaId }, finalizedAt: null } }),
-    tx.liquidation.count({ where: { vigenciaId } })
+    tx.liquidation.count({ where: { vigenciaId } }),
+    tx.auditLog?.findMany ? tx.auditLog.findMany({
+      where: {
+        entity: "raffle_liquidation", action: "RAFFLE_LIQUIDATION_DECISION",
+        entityId: { startsWith: `${vigenciaId}:` }
+      },
+      orderBy: { createdAt: "desc" },
+      select: { entityId: true, metadata: true }
+    }) : Promise.resolve([])
   ]);
   if (existing && !(allowPending && vigencia.status === "LIQUIDADA" && !vigencia.closedAt) && !(allowClosed && isClosed)) {
     throw conflict("Ya existen registros de liquidación para esta vigencia; deben revisarse antes del cierre.");
   }
   const reconciledActivities = recalculateActivityParticipantGains(members, savings, activities);
+  const decisionPrefix = `${vigenciaId}:`;
+  const activeMemberIds = new Set(members.map(({ id }) => id));
+  const seenDecisionMembers = new Set();
+  const excludedMemberIds = new Set();
+  for (const decision of raffleLiquidationDecisions) {
+    if (!decision.entityId?.startsWith(decisionPrefix)) continue;
+    const memberId = decision.entityId.slice(decisionPrefix.length);
+    if (seenDecisionMembers.has(memberId)) continue;
+    seenDecisionMembers.add(memberId);
+    if (activeMemberIds.has(memberId) && decision.metadata?.include === false) excludedMemberIds.add(memberId);
+  }
   const legacyDistributions = legacy.flatMap((raffle) => {
     if (!raffle.distributions.length && raffle.winnerId && cents(raffle.prize) && !cents(raffle.collectedAmount)) {
       return [{ id: `premio-historico-${raffle.id}`, memberId: raffle.winnerId, type: "GANADOR", amount: raffle.prize }];
@@ -521,7 +553,8 @@ export async function loadSettlement(tx, vigenciaId, { allowPending = false, all
     rates: vigencia,
     distributionConfig: vigencia.distributionConfig,
     vigencia,
-    calculatedAt
+    calculatedAt,
+    excludedMemberIds
   });
   const monthlyCommission = sum(monthlyRaffles.map((raffle) => cents(raffle.adminCommission)));
   const rateTotals = new Map();
