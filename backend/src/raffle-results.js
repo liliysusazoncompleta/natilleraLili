@@ -59,6 +59,16 @@ export function resolveLatePaymentLiquidationDecisions(latePayments, existingDec
   return pending;
 }
 
+export function raffleNoWinnerRecipients(eligibleEntries, lateEntries, liquidationDecisions) {
+  const recipients = new Map(eligibleEntries.map(({ memberId, member }) => [memberId, member]));
+  for (const entry of lateEntries) {
+    if (liquidationDecisions.get(entry.memberId)?.metadata?.include === true) {
+      recipients.set(entry.memberId, entry.member);
+    }
+  }
+  return [...recipients.values()];
+}
+
 function extractDigits(value, method) {
   const definition = raffleComparisonMethods[method];
   if (!definition || typeof value !== "string" || !/^\d+$/.test(value) || value.length < definition.count) return null;

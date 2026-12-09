@@ -246,7 +246,7 @@ export default function Raffles() {
         ? `Sorteo cerrado con ${data.winnerCount} ganadores. El premio neto se dividió en partes iguales.`
         : data.winnerCount === 1
           ? `Sorteo cerrado. Ganador: ${displayName(data.winner)}. Premio asignado: ${currency.format(Number(data.prize))}.`
-          : `Sorteo cerrado sin coincidencias. Se asignó la comisión configurada y el resto a quienes pagaron a tiempo.`);
+          : `Sorteo cerrado sin coincidencias. Se asignó la comisión configurada y se distribuyó el resto entre los socios incluidos en el reparto.`);
       await load();
     } catch (err) {
       setError(err.response?.data?.error || "No fue posible cerrar el sorteo");
