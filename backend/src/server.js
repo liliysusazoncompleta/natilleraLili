@@ -2049,8 +2049,10 @@ app.post("/api/actividades/:id/cerrar", requirePermission("actividades", "editar
         error.closure = validation;
         throw error;
       }
-      const event = await audit(req, "ACTIVITY_CLOSED", "activity", activity.id, {
+      const closedAt = new Date();
+      await audit(req, "ACTIVITY_CLOSED", "activity", activity.id, {
         status: "CERRADA",
+        closedAt: closedAt.toISOString(),
         participantCount: validation.participantCount,
         directIncome: validation.financialSummary.directIncome,
         directCosts: validation.financialSummary.directCosts,
@@ -2065,7 +2067,7 @@ app.post("/api/actividades/:id/cerrar", requirePermission("actividades", "editar
         observations,
         operationalCompletenessConfirmed: true
       }, tx);
-      return { closedAt: event.createdAt, closure: validation };
+      return { closedAt, closure: validation };
     }, { isolationLevel: "Serializable" });
     res.json(result);
   } catch (error) {
