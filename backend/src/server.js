@@ -1941,9 +1941,8 @@ app.get("/api/actividades", requirePermission("actividades", "consultar"), async
         orderBy: { date: "desc" },
         include: {
           vigencia: true,
-          sales: req.user.role === "ADMINISTRADOR" ? { select: { quantity: true, unitCost: true, unitPrice: true } } : undefined,
+          sales: { select: { quantity: true, unitCost: true, unitPrice: true } },
           participants: {
-            where: req.user.role === "SOCIO" ? { memberId: req.memberId } : undefined,
             include: {
               member: true,
               payments: {
@@ -1966,19 +1965,22 @@ app.get("/api/actividades", requirePermission("actividades", "consultar"), async
     for (const event of closureEvents) {
       if (!closedAtByActivityId.has(event.entityId)) closedAtByActivityId.set(event.entityId, event.createdAt);
     }
-    const withBalances = items.map((activity) => ({
-      ...activity,
-      closedAt: closedAtByActivityId.get(activity.id) || null,
-      ...(req.user.role === "ADMINISTRADOR"
-        ? { financialSummary: summarizeActivityFinancials(activity, activity.sales || []) }
-        : {}),
-      participants: activity.participants.map((participant) => {
+    const withBalances = items.map((activity) => {
+      const { sales, ...activityWithoutSales } = activity;
+      const equalGains = calculateActivityParticipantGains(
+        { ...activity, sales: sales || [] },
+        activity.participants,
+        new Map()
+      );
+      const gainsByMember = new Map(equalGains.map(({ memberId, gain }) => [memberId, gain]));
+      const participants = activity.participants.map((participant) => {
         const balance = calculateParticipantBalance(
           activity.participantCost,
           participant.payments.map((payment) => payment.amount)
         );
         return {
           ...participant,
+          gain: gainsByMember.get(participant.memberId) ?? participant.gain,
           ...balance,
           paymentStatus: balance.balance === 0
             ? "PAGADO"
@@ -1986,8 +1988,18 @@ app.get("/api/actividades", requirePermission("actividades", "consultar"), async
               ? "ABONADO"
               : "PENDIENTE"
         };
-      })
-    }));
+      });
+      return {
+        ...activityWithoutSales,
+        closedAt: closedAtByActivityId.get(activity.id) || null,
+        ...(req.user.role === "ADMINISTRADOR"
+          ? { financialSummary: summarizeActivityFinancials(activity, sales || []) }
+          : {}),
+        participants: req.user.role === "SOCIO"
+          ? participants.filter((participant) => participant.memberId === req.memberId)
+          : participants
+      };
+    });
     const visibleActivities = await applyFieldPermissions(req.user.role, "actividades", withBalances);
     const itemsWithCapabilities = visibleActivities.map((activity, index) => ({
       ...activity,

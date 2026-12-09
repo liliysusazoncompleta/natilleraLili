@@ -393,7 +393,7 @@ export default function Activities() {
               </TextField>
             )}
             <Typography variant="caption" color="text.secondary">
-              Las ganancias netas se asignarán únicamente a los participantes registrados, según su proporción de ahorro en esta vigencia. La deuda individual se controla aparte y no impide recibir ganancias.
+              Las ganancias netas consolidadas, incluidas las ventas, se dividen por igual entre los participantes registrados. La deuda individual se controla aparte y no impide recibir ganancias.
             </Typography>
           </DialogContent>
           <DialogActions>
