@@ -23,27 +23,12 @@ export function normalizeOptionalActivityCost(value) {
 export function calculateActivityGains({ income, costs, participants }) {
   const profitCents = Math.max(0, toCents(income) - toCents(costs));
   if (!participants.length) return [];
-
-  const weights = participants.map(({ savings }) => Math.max(0, Number(savings) || 0));
-  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
-  const normalizedWeights = totalWeight > 0
-    ? weights.map((weight) => weight / totalWeight)
-    : weights.map(() => 1 / weights.length);
-  const allocations = normalizedWeights.map((weight, index) => {
-    const exactCents = profitCents * weight;
-    return { index, cents: Math.floor(exactCents), fraction: exactCents % 1 };
-  });
-  let remainder = profitCents - allocations.reduce((sum, allocation) => sum + allocation.cents, 0);
-  const remainderOrder = [...allocations].sort((left, right) =>
-    right.fraction - left.fraction || right.index - left.index
-  );
-  for (let index = 0; index < remainder; index += 1) {
-    remainderOrder[index].cents += 1;
-  }
+  const shareCents = Math.floor(profitCents / participants.length);
+  const remainderCents = profitCents % participants.length;
 
   return participants.map((participant, index) => ({
     memberId: participant.id,
-    gain: fromCents(allocations[index].cents)
+    gain: fromCents(shareCents + Number(index >= participants.length - remainderCents))
   }));
 }
 

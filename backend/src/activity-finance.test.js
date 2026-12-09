@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { allocateInitialSalePayment, calculateActivityGains, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, inspectActivityClosure, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials } from "./activity-finance.js";
 
-test("activity gains are restricted to participants and allocated by their savings", () => {
+test("activity gains are split equally among participants regardless of savings", () => {
   const gains = calculateActivityGains({
     income: 100,
     costs: 10,
@@ -13,8 +13,8 @@ test("activity gains are restricted to participants and allocated by their savin
   });
 
   assert.deepEqual(gains, [
-    { memberId: "member-1", gain: 67.5 },
-    { memberId: "member-2", gain: 22.5 }
+    { memberId: "member-1", gain: 45 },
+    { memberId: "member-2", gain: 45 }
   ]);
 });
 
@@ -131,8 +131,8 @@ test("activity gain allocation uses current direct and sale income and costs", (
   );
 
   assert.deepEqual(gains, [
-    { memberId: "member-1", gain: 25 },
-    { memberId: "member-2", gain: 75 }
+    { memberId: "member-1", gain: 50 },
+    { memberId: "member-2", gain: 50 }
   ]);
 });
 
