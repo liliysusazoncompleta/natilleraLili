@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertRaffleCanReopen, findRaffleMatches, rafflePaymentTiming, resolveLatePaymentLiquidationDecisions, resolveRaffleSelection } from "./raffle-results.js";
+import { calculateRaffleDistribution } from "./raffle-finance.js";
+import { assertRaffleCanReopen, findRaffleMatches, raffleNoWinnerRecipients, rafflePaymentTiming, resolveLatePaymentLiquidationDecisions, resolveRaffleSelection } from "./raffle-results.js";
 
 const entries = [
   { memberId: "exact", member: { id: "exact", raffleNumber: "5874", createdAt: "2026-02-01T08:00:00Z" } },
@@ -25,6 +26,34 @@ test("late raffle payments require one annual liquidation decision and preserve 
   const existing = new Map([["member-1", { metadata: { include: false } }]]);
   assert.deepEqual(resolveLatePaymentLiquidationDecisions(latePayments, existing, {}), []);
   assert.throws(() => resolveLatePaymentLiquidationDecisions(latePayments, existing, { "member-1": true }), { status: 409 });
+});
+
+test("late members marked include receive no-winner raffle shares but remain outside winner eligibility", () => {
+  const onTime = [{ memberId: "on-time", member: { id: "on-time" } }];
+  const late = [
+    { memberId: "include", member: { id: "include" } },
+    { memberId: "exclude", member: { id: "exclude" } }
+  ];
+  const decisions = new Map([
+    ["include", { metadata: { include: true } }],
+    ["exclude", { metadata: { include: false } }]
+  ]);
+
+  const noWinnerRecipients = raffleNoWinnerRecipients(onTime, late, decisions);
+  assert.deepEqual(noWinnerRecipients.map(({ id }) => id), ["on-time", "include"]);
+  assert.deepEqual(findRaffleMatches(onTime, "12", "LAST_2"), []);
+  const noWinnerPayout = calculateRaffleDistribution({
+    collectedAmount: "100.00", winner: null, members: noWinnerRecipients,
+    administrators: [], commissionPercent: 0
+  });
+  assert.deepEqual(noWinnerPayout.distributions.map(({ memberId, amount }) => [memberId, amount]), [
+    ["on-time", "50.00"], ["include", "50.00"]
+  ]);
+  const winnerPayout = calculateRaffleDistribution({
+    collectedAmount: "100.00", winner: { id: "on-time" }, members: noWinnerRecipients,
+    administrators: [], commissionPercent: 0
+  });
+  assert.deepEqual(winnerPayout.distributions.map(({ memberId, type }) => [memberId, type]), [["on-time", "GANADOR"]]);
 });
 
 test("raffle matching supports first and last two or three digits", () => {

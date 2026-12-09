@@ -45,7 +45,7 @@ import {
   projectRaffleDistribution,
   sumRaffleAmounts
 } from "./raffle-finance.js";
-import { assertRaffleCanReopen, assertRaffleVigenciaOpen, findRaffleMatches, raffleComparisonMethods, rafflePaymentTiming, resolveLatePaymentLiquidationDecisions, resolveRaffleSelection } from "./raffle-results.js";
+import { assertRaffleCanReopen, assertRaffleVigenciaOpen, findRaffleMatches, raffleComparisonMethods, raffleNoWinnerRecipients, rafflePaymentTiming, resolveLatePaymentLiquidationDecisions, resolveRaffleSelection } from "./raffle-results.js";
 
 const app = express();
 const prisma = new PrismaClient();
@@ -3658,10 +3658,19 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
         context.liquidationDecisions,
         requestedDecisions
       );
+      const effectiveLiquidationDecisions = new Map(context.liquidationDecisions);
+      for (const { entry, include } of pendingLiquidationDecisions) {
+        effectiveLiquidationDecisions.set(entry.memberId, { metadata: { include } });
+      }
+      const noWinnerRecipients = raffleNoWinnerRecipients(
+        context.eligibleEntries,
+        context.lateEntries,
+        effectiveLiquidationDecisions
+      );
       const payout = calculateRaffleDistribution({
         collectedAmount,
         winners,
-        members: context.eligibleEntries.map(({ member }) => member),
+        members: noWinnerRecipients,
         administrators,
         commissionPercent: context.month.program.vigencia.raffleCommissionPercent
       });
@@ -3746,6 +3755,7 @@ app.post("/api/rifas-mensuales/:id/sortear", requirePermission("rifas", "aprobar
           contributionAmount: String(amount)
         })),
         latePayments: latePaymentSnapshot,
+        noWinnerRecipientMemberIds: noWinnerRecipients.map(({ id }) => id),
         closingObservations: String(req.body.closingObservations || "").trim().slice(0, 2000),
         adminCommission: String(raffleMonth.adminCommission),
         distributions: raffleMonth.distributions.length
