@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Alert, Autocomplete, Box, Button, Card, Checkbox, CircularProgress, Dialog, DialogActions,
   DialogContent, DialogTitle, MenuItem, Table, TableBody, TableCell, TableHead,
-  TableRow, TextField, Typography, FormControlLabel
+  TableRow, TextField, Typography, FormControlLabel, Tooltip, IconButton
 } from "@mui/material";
+import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import { api } from "../api";
 import { useAuthStore } from "../store";
 import { dateInputValue, formatDateValue, todayDateInputValue } from "../localization";
@@ -17,6 +18,16 @@ const shownFinancialTotal = (items, field) => {
   return items.reduce((total, item) => total + Math.round(Number(item.financialSummary[field]) * 100), 0) / 100;
 };
 const displayName = (member) => [member?.firstName, member?.lastName].filter(Boolean).join(" ") || "—";
+const financialHelp = {
+  income: "Ingreso directo registrado por el administrador para esta actividad, sin incluir las ventas. Actualmente es editable y no se calcula a partir de los participantes.",
+  costs: "Gastos directos registrados por el administrador para esta actividad, sin incluir los costos de los productos vendidos. Actualmente se edita como un importe global.",
+  activity: "Ganancia calculada automáticamente: ingresos registrados de la actividad menos sus gastos registrados, sin incluir ventas.",
+  sales: "Ganancia calculada automáticamente: ingresos de ventas menos costos de los productos vendidos en esta actividad.",
+  total: "Ganancia calculada automáticamente: ganancia de la actividad más ganancia de ventas. Puede ser negativa si los costos superan los ingresos."
+};
+function FinancialHeading({ label, help }) {
+  return <>{label} <Tooltip title={help}><IconButton size="small" aria-label={`Ayuda: ${label}`}><HelpOutlineIcon fontSize="inherit" /></IconButton></Tooltip></>;
+}
 const emptyActivity = () => ({
   name: "", description: "", date: todayDateInputValue(),
   income: "0", costs: "0", participantCost: "0", vigenciaId: ""
@@ -331,11 +342,11 @@ export default function Activities() {
                   <TableCell>Nombre</TableCell>
                   <TableCell>Descripción</TableCell>
                   <TableCell>Fecha</TableCell>
-                  <TableCell>Ingresos actividad</TableCell>
-                  <TableCell>Gastos actividad</TableCell>
-                  {isAdmin && <TableCell>Ganancia actividad</TableCell>}
-                  {isAdmin && <TableCell>Ganancia ventas</TableCell>}
-                  {isAdmin && <TableCell>Ganancia total</TableCell>}
+                  <TableCell><FinancialHeading label="Ingresos actividad" help={financialHelp.income} /></TableCell>
+                  <TableCell><FinancialHeading label="Gastos actividad" help={financialHelp.costs} /></TableCell>
+                  {isAdmin && <TableCell><FinancialHeading label="Ganancia actividad" help={financialHelp.activity} /></TableCell>}
+                  {isAdmin && <TableCell><FinancialHeading label="Ganancia ventas" help={financialHelp.sales} /></TableCell>}
+                  {isAdmin && <TableCell><FinancialHeading label="Ganancia total" help={financialHelp.total} /></TableCell>}
                   <TableCell>Estado</TableCell>
                   <TableCell>Valor por participante</TableCell>
                   <TableCell>Participantes</TableCell>
@@ -391,8 +402,8 @@ export default function Activities() {
             <TextField required label="Nombre" value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} />
             <TextField label="Descripción" value={form.description} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))} />
             <TextField required type="date" label="Fecha" value={form.date} InputLabelProps={{ shrink: true }} onChange={(event) => setForm((current) => ({ ...current, date: event.target.value }))} />
-            <TextField required type="number" label="Otros ingresos (sin ventas)" inputProps={{ min: 0, step: "0.01" }} value={form.income} onChange={(event) => setForm((current) => ({ ...current, income: event.target.value }))} />
-            <TextField required type="number" label="Otros costos (sin productos vendidos)" inputProps={{ min: 0, step: "0.01" }} value={form.costs} onChange={(event) => setForm((current) => ({ ...current, costs: event.target.value }))} />
+            <TextField required type="number" label="Ingresos de la actividad" helperText="Importe directo editable; no incluye ventas." inputProps={{ min: 0, step: "0.01" }} value={form.income} onChange={(event) => setForm((current) => ({ ...current, income: event.target.value }))} />
+            <TextField required type="number" label="Gastos de la actividad" helperText="Importe global editable; no incluye costos de productos vendidos." inputProps={{ min: 0, step: "0.01" }} value={form.costs} onChange={(event) => setForm((current) => ({ ...current, costs: event.target.value }))} />
             <TextField required type="number" label="Valor que debe pagar cada participante" inputProps={{ min: 0, step: "0.01" }} value={form.participantCost} onChange={(event) => setForm((current) => ({ ...current, participantCost: event.target.value }))} />
             {!selectedActivityId && (
               <TextField
