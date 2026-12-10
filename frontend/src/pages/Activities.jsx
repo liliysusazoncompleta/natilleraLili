@@ -11,6 +11,11 @@ import FilterBar from "../components/FilterBar";
 import ActivitySales from "../components/ActivitySales";
 
 const currency = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 2 });
+const financialAmount = (value) => value == null || !Number.isFinite(Number(value)) ? "—" : currency.format(Number(value));
+const shownFinancialTotal = (items, field) => {
+  if (items.some((item) => item.financialSummary?.[field] == null || !Number.isFinite(Number(item.financialSummary[field])))) return null;
+  return items.reduce((total, item) => total + Math.round(Number(item.financialSummary[field]) * 100), 0) / 100;
+};
 const displayName = (member) => [member?.firstName, member?.lastName].filter(Boolean).join(" ") || "—";
 const emptyActivity = () => ({
   name: "", description: "", date: todayDateInputValue(),
@@ -345,9 +350,9 @@ export default function Activities() {
                     <TableCell>{formatDateValue(activity.date, { dateOnly: true })}</TableCell>
                     <TableCell>{activity.income !== undefined ? currency.format(Number(activity.income)) : "—"}</TableCell>
                     <TableCell>{activity.costs !== undefined ? currency.format(Number(activity.costs)) : "—"}</TableCell>
-                    {isAdmin && <TableCell>{currency.format(Number(activity.financialSummary?.activityGain || 0))}</TableCell>}
-                    {isAdmin && <TableCell>{currency.format(Number(activity.financialSummary?.salesGain || 0))}</TableCell>}
-                    {isAdmin && <TableCell>{currency.format(Number(activity.financialSummary?.gain || 0))}</TableCell>}
+                    {isAdmin && <TableCell>{financialAmount(activity.financialSummary?.activityGain)}</TableCell>}
+                    {isAdmin && <TableCell>{financialAmount(activity.financialSummary?.salesGain)}</TableCell>}
+                    {isAdmin && <TableCell>{financialAmount(activity.financialSummary?.gain)}</TableCell>}
                     <TableCell>{activity.closedAt ? "Cerrada" : "Abierta"}</TableCell>
                     <TableCell>{activity.participantCost !== undefined ? currency.format(Number(activity.participantCost)) : "—"}</TableCell>
                     <TableCell>{activity.participants?.length ?? 0}</TableCell>
@@ -366,6 +371,13 @@ export default function Activities() {
                     </TableCell>
                   </TableRow>
                 ))}
+                {isAdmin && <TableRow sx={{ "& td": { fontWeight: 700, borderTop: 2 } }}>
+                  <TableCell colSpan={5}>Total de actividades mostradas</TableCell>
+                  <TableCell>{financialAmount(shownFinancialTotal(items, "activityGain"))}</TableCell>
+                  <TableCell>{financialAmount(shownFinancialTotal(items, "salesGain"))}</TableCell>
+                  <TableCell>{financialAmount(shownFinancialTotal(items, "gain"))}</TableCell>
+                  <TableCell colSpan={4} />
+                </TableRow>}
               </TableBody>
             </Table>
           ) : <Typography sx={{ p: 3 }} color="text.secondary">No hay actividades disponibles.</Typography>}

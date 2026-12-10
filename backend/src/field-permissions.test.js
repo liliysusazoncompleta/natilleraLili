@@ -1,8 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  adminOnlyFieldNames, defaultFieldVisibility, filterVisibleFields, roleFieldCatalog, visibleReportColumns
+  adminOnlyFieldNames, defaultFieldVisibility, filterActivityFinancialSummary, filterVisibleFields, roleFieldCatalog, visibleReportColumns
 } from "./field-permissions.js";
+
+test("activity financial summary respects permissions for every component of derived gains", () => {
+  const summary = { directIncome: 840000, directCosts: 700000, activityGain: 140000, salesIncome: 825000, salesCosts: 0, salesGain: 825000, totalIncome: 1665000, totalCosts: 700000, gain: 965000 };
+  assert.deepEqual(filterActivityFinancialSummary("ADMINISTRADOR", summary), summary);
+  assert.deepEqual(filterActivityFinancialSummary("ADMINISTRADOR", summary, { sales: false }), {
+    directIncome: 840000, directCosts: 700000, activityGain: 140000
+  });
+  assert.deepEqual(filterActivityFinancialSummary("ADMINISTRADOR", summary, { costs: false }), {
+    directIncome: 840000, salesIncome: 825000, salesCosts: 0, salesGain: 825000, totalIncome: 1665000
+  });
+  assert.deepEqual(filterActivityFinancialSummary("SOCIO", summary), {});
+});
 
 test("catalogs functional fields without audit, security or technical attributes", () => {
   assert.ok(roleFieldCatalog.liquidaciones.includes("totalPendingPayable"));

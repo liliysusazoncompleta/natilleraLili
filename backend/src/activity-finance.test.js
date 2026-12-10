@@ -120,6 +120,22 @@ test("activity financial summary separates direct amounts and sales, then reconc
   });
 });
 
+test("activity summaries reconcile the displayed Tamales and Finca figures", () => {
+  const tamales = summarizeActivityFinancials(
+    { income: "840000.00", costs: "700000.00" },
+    [{ quantity: 1, unitCost: "0.00", unitPrice: "825000.00" }]
+  );
+  const finca = summarizeActivityFinancials(
+    { income: "0.00", costs: "2341000.00" },
+    [{ quantity: 1, unitCost: "0.00", unitPrice: "1318500.00" }]
+  );
+  assert.equal(tamales.activityGain, 140000);
+  assert.equal(tamales.salesGain, 825000);
+  assert.equal(tamales.gain, 965000);
+  assert.equal(finca.gain, -1022500);
+  assert.equal(tamales.gain + finca.gain, -57500);
+});
+
 test("activity gain allocation uses current direct and sale income and costs", () => {
   const gains = calculateActivityParticipantGains(
     {
