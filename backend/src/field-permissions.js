@@ -90,6 +90,24 @@ export function defaultFieldVisibility(role, module, field) {
   return true;
 }
 
+export function filterActivityFinancialSummary(role, summary, configured = {}) {
+  if (role !== "ADMINISTRADOR" || !summary) return {};
+  const dependencies = {
+    directIncome: ["income"],
+    directCosts: ["costs"],
+    activityGain: ["income", "costs", "gain"],
+    salesIncome: ["sales"],
+    salesCosts: ["sales"],
+    salesGain: ["sales", "gain"],
+    totalIncome: ["income", "sales"],
+    totalCosts: ["costs", "sales"],
+    gain: ["income", "costs", "sales", "gain"]
+  };
+  return Object.fromEntries(Object.entries(summary).filter(([field]) =>
+    dependencies[field]?.every((dependency) => configured[dependency] ?? defaultFieldVisibility(role, "actividades", dependency))
+  ));
+}
+
 export function filterVisibleFields(role, module, item, configured = {}) {
   if (!item || typeof item !== "object" || Array.isArray(item)) return item;
   const allowed = new Set(roleFieldCatalog[module] || []);

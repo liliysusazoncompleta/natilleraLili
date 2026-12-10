@@ -33,7 +33,7 @@ import { allocateInitialSalePayment, calculateActivityParticipantGains, calculat
 import { activitySalesScope, canManageActivitySales } from "./activity-sales-access.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
-import { adminOnlyFieldNames, defaultFieldVisibility, filterVisibleFields, roleFieldCatalog, visibleReportColumns } from "./field-permissions.js";
+import { adminOnlyFieldNames, defaultFieldVisibility, filterActivityFinancialSummary, filterVisibleFields, roleFieldCatalog, visibleReportColumns } from "./field-permissions.js";
 import { presentSavings } from "./savings-presentation.js";
 import { buildSavingsVigenciaWhere, buildSavingsWhere } from "./savings-filters.js";
 import {
@@ -190,6 +190,9 @@ async function applyFieldPermissions(role, module, items) {
   const configured = Object.fromEntries((configuredByModule[module] || []).map((permission) => [permission.field, permission.visible]));
   return items.map((item) => {
     const filtered = filterVisibleFields(role, module, item, configured);
+    if (module === "actividades" && item.financialSummary && role === "ADMINISTRADOR") {
+      filtered.financialSummary = filterActivityFinancialSummary(role, item.financialSummary, configured);
+    }
     for (const [field, value] of Object.entries(filtered)) {
       const nestedModule = fieldRelationModules[field];
       if (nestedModule && value && typeof value === "object") filtered[field] = nestedFilter(value, nestedModule);
