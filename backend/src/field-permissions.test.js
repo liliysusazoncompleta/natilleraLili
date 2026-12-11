@@ -16,6 +16,14 @@ test("activity financial summary respects permissions for every component of der
   assert.deepEqual(filterActivityFinancialSummary("SOCIO", summary), {});
 });
 
+test("activity receivables do not expose hidden participant, sales or payment fields", () => {
+  const summary = { participantsPending: 60, salesPending: 70, totalPending: 130 };
+  assert.deepEqual(filterActivityFinancialSummary("ADMINISTRADOR", summary), summary);
+  assert.deepEqual(filterActivityFinancialSummary("ADMINISTRADOR", summary, { sales: false }), { participantsPending: 60 });
+  assert.deepEqual(filterActivityFinancialSummary("ADMINISTRADOR", summary, { payments: false }), {});
+  assert.deepEqual(filterActivityFinancialSummary("SOCIO", summary), {});
+});
+
 test("catalogs functional fields without audit, security or technical attributes", () => {
   assert.ok(roleFieldCatalog.liquidaciones.includes("totalPendingPayable"));
   assert.ok(roleFieldCatalog.dashboard.includes("gananciasActividades"));

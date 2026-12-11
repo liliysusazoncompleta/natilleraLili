@@ -1,6 +1,48 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { allocateInitialSalePayment, calculateActivityGains, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, calculateActivityTotals, inspectActivityClosure, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials } from "./activity-finance.js";
+import { allocateInitialSalePayment, calculateActivityExpenseTotal, calculateActivityGains, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateParticipantIncome, calculateSaleTotals, calculateActivityTotals, inspectActivityClosure, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials, summarizeActivityReceivables } from "./activity-finance.js";
+
+test("participant income uses registered participant count and exact cents", () => {
+  assert.equal(calculateParticipantIncome("150000.00", 12), 1800000);
+  assert.equal(calculateParticipantIncome("0.15", 3), 0.45);
+  assert.equal(calculateParticipantIncome("150000.00", 0), 0);
+  assert.throws(() => calculateParticipantIncome("10.00", -1), RangeError);
+  assert.throws(() => calculateParticipantIncome("10.00", 1.5), RangeError);
+  assert.throws(() => calculateParticipantIncome("999999999999.99", 2), RangeError);
+});
+
+test("activity expenses sum to exact cents and reject invalid or overflowing amounts", () => {
+  assert.equal(calculateActivityExpenseTotal([{ amount: "0.10" }, { amount: "0.20" }]), 0.3);
+  assert.equal(calculateActivityExpenseTotal([]), 0);
+  assert.throws(() => calculateActivityExpenseTotal([{ amount: "-0.01" }]), RangeError);
+  assert.throws(() => calculateActivityExpenseTotal([{ amount: "999999999999.99" }, { amount: "0.01" }]), RangeError);
+});
+
+test("projected participant and sale income includes receivables only once", () => {
+  const participants = [{ payments: [{ amount: "40.00" }] }, { payments: [{ amount: "100.00" }] }];
+  const sales = [{ quantity: 2, unitCost: "10.00", unitPrice: "50.00", payments: [{ amount: "30.00" }] }];
+  const activity = {
+    participantCost: "100.00", participants, sales,
+    income: calculateParticipantIncome("100.00", participants.length),
+    costs: calculateActivityExpenseTotal([{ amount: "50.00" }, { amount: "25.00" }])
+  };
+  assert.equal(summarizeActivityReceivables(activity).totalPending, 130);
+  assert.equal(summarizeActivityFinancials(activity, sales).gain, 205);
+});
+
+test("activity receivables include participant and sales balances without double counting payments", () => {
+  const activity = {
+    participantCost: "100.00",
+    participants: [{ payments: [{ amount: "40.00" }] }, { payments: [{ amount: "100.00" }] }],
+    sales: [{ quantity: 2, unitCost: "10.00", unitPrice: "50.00", payments: [{ amount: "30.00" }] }]
+  };
+  assert.deepEqual(summarizeActivityReceivables(activity), {
+    participantsPending: 60, salesPending: 70, totalPending: 130
+  });
+  assert.deepEqual(summarizeActivityReceivables({ participantCost: "0.00", participants: [], sales: [] }), {
+    participantsPending: 0, salesPending: 0, totalPending: 0
+  });
+});
 
 test("activity gains are split equally among participants regardless of savings", () => {
   const gains = calculateActivityGains({

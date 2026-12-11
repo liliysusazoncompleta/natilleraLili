@@ -393,6 +393,17 @@ export default function Liquidations() {
           Conciliación financiera fallida: {preview.financialReconciliation.checks.filter((check) => Number(check.difference.replace(/[^\d.-]/g, "")) !== 0).map((check) => `${check.concept}: ${check.difference}`).join(" · ")}. La liquidación no puede confirmarse.
         </Alert>}
         <Typography variant="h6" sx={{ my: 2 }}>Vista previa de {preview.vigencia.year}</Typography>
+        {preview.financialSummary?.deudasPorConcepto && <Box sx={{ mb: 2 }}>
+          <Typography variant="subtitle1" sx={{ mb: 1 }}>Pendiente de recaudo</Typography>
+          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr", md: "repeat(3, 1fr)" }, gap: 1 }}>
+            <Typography variant="body2">Participantes de actividades: <strong>{money(preview.financialSummary.deudasPorConcepto.activities)}</strong></Typography>
+            <Typography variant="body2">Ventas de actividades: <strong>{money(preview.financialSummary.deudasPorConcepto.sales)}</strong></Typography>
+            <Typography variant="body2">Cuotas de rifas: <strong>{money(preview.financialSummary.deudasPorConcepto.raffles)}</strong></Typography>
+            <Typography variant="body2">Capital de préstamos: <strong>{money(preview.financialSummary.carteraPendiente)}</strong></Typography>
+            <Typography variant="body2">Intereses de préstamos: <strong>{money(preview.financialSummary.interesesPendientes)}</strong></Typography>
+            <Typography variant="body2">Total pendiente de recaudo: <strong>{money(preview.financialSummary.deudasPorConcepto.total)}</strong></Typography>
+          </Box>
+        </Box>}
         {preview.distributionDetails?.concepts && <Card variant="outlined" sx={{ p: 2, mb: 2 }}>
           <Typography variant="subtitle1" sx={{ mb: 1 }}>Métodos aplicados a esta vista previa</Typography>
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1 }}>
