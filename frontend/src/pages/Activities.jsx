@@ -23,7 +23,8 @@ const financialHelp = {
   costs: "Gastos directos registrados por el administrador para esta actividad, sin incluir los costos de los productos vendidos. Actualmente se edita como un importe global.",
   activity: "Ganancia calculada automáticamente: ingresos registrados de la actividad menos sus gastos registrados, sin incluir ventas.",
   sales: "Ganancia calculada automáticamente: ingresos de ventas menos costos de los productos vendidos en esta actividad.",
-  total: "Ganancia calculada automáticamente: ganancia de la actividad más ganancia de ventas. Puede ser negativa si los costos superan los ingresos."
+  total: "Ganancia calculada automáticamente: ganancia de la actividad más ganancia de ventas. Puede ser negativa si los costos superan los ingresos.",
+  pending: "Cuenta por cobrar calculada automáticamente: saldos pendientes de participantes más saldos pendientes de ventas. No se suma nuevamente a la ganancia."
 };
 function FinancialHeading({ label, help }) {
   return <>{label} <Tooltip title={help}><IconButton size="small" aria-label={`Ayuda: ${label}`}><HelpOutlineIcon fontSize="inherit" /></IconButton></Tooltip></>;
@@ -347,6 +348,7 @@ export default function Activities() {
                   {isAdmin && <TableCell><FinancialHeading label="Ganancia actividad" help={financialHelp.activity} /></TableCell>}
                   {isAdmin && <TableCell><FinancialHeading label="Ganancia ventas" help={financialHelp.sales} /></TableCell>}
                   {isAdmin && <TableCell><FinancialHeading label="Ganancia total" help={financialHelp.total} /></TableCell>}
+                  {isAdmin && <TableCell><FinancialHeading label="Total adeudado" help={financialHelp.pending} /></TableCell>}
                   <TableCell>Estado</TableCell>
                   <TableCell>Valor por participante</TableCell>
                   <TableCell>Participantes</TableCell>
@@ -364,6 +366,14 @@ export default function Activities() {
                     {isAdmin && <TableCell>{financialAmount(activity.financialSummary?.activityGain)}</TableCell>}
                     {isAdmin && <TableCell>{financialAmount(activity.financialSummary?.salesGain)}</TableCell>}
                     {isAdmin && <TableCell>{financialAmount(activity.financialSummary?.gain)}</TableCell>}
+                    {isAdmin && <TableCell>
+                      {financialAmount(activity.financialSummary?.totalPending)}
+                      {activity.financialSummary?.participantsPending != null && activity.financialSummary?.salesPending != null && (
+                        <Typography variant="caption" display="block" color="text.secondary">
+                          Participantes: {financialAmount(activity.financialSummary.participantsPending)} · Ventas: {financialAmount(activity.financialSummary.salesPending)}
+                        </Typography>
+                      )}
+                    </TableCell>}
                     <TableCell>{activity.closedAt ? "Cerrada" : "Abierta"}</TableCell>
                     <TableCell>{activity.participantCost !== undefined ? currency.format(Number(activity.participantCost)) : "—"}</TableCell>
                     <TableCell>{activity.participants?.length ?? 0}</TableCell>
@@ -387,6 +397,7 @@ export default function Activities() {
                   <TableCell>{financialAmount(shownFinancialTotal(items, "activityGain"))}</TableCell>
                   <TableCell>{financialAmount(shownFinancialTotal(items, "salesGain"))}</TableCell>
                   <TableCell>{financialAmount(shownFinancialTotal(items, "gain"))}</TableCell>
+                  <TableCell>{financialAmount(shownFinancialTotal(items, "totalPending"))}</TableCell>
                   <TableCell colSpan={4} />
                 </TableRow>}
               </TableBody>

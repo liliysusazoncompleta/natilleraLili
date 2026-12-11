@@ -25,6 +25,25 @@ export function normalizeOptionalActivityCost(value) {
   return fromCents(toCents(value));
 }
 
+export function calculateParticipantIncome(participantCost, participantCount) {
+  if (!Number.isSafeInteger(participantCount) || participantCount < 0) {
+    throw new RangeError("La cantidad de participantes debe ser un entero no negativo");
+  }
+  const total = toCents(participantCost) * participantCount;
+  if (!Number.isSafeInteger(total) || total > 99999999999999) {
+    throw new RangeError("Los ingresos por participantes exceden el valor permitido");
+  }
+  return fromCents(total);
+}
+
+export function calculateActivityExpenseTotal(expenses) {
+  const total = expenses.reduce((sum, expense) => sum + toCents(expense.amount), 0);
+  if (!Number.isSafeInteger(total) || total > 99999999999999) {
+    throw new RangeError("Los gastos de la actividad exceden el valor permitido");
+  }
+  return fromCents(total);
+}
+
 export function calculateActivityGains({ income, costs, participants }) {
   const profitCents = Math.max(0, toCents(income) - toCents(costs));
   if (!participants.length) return [];
@@ -105,6 +124,23 @@ export function saleWithBalance(sale) {
     ...sale,
     totalCost: totals.cost,
     ...calculateParticipantBalance(totals.price, sale.payments.map((payment) => payment.amount))
+  };
+}
+
+export function summarizeActivityReceivables(activity) {
+  const participantsPending = (activity.participants || []).reduce((total, participant) =>
+    total + toCents(calculateParticipantBalance(
+      activity.participantCost ?? "0.00",
+      (participant.payments || []).map((payment) => payment.amount)
+    ).balance), 0);
+  const salesPending = (activity.sales || []).reduce((total, sale) =>
+    total + toCents(saleWithBalance({ ...sale, payments: sale.payments || [] }).balance), 0);
+  const totalPending = participantsPending + salesPending;
+  if (!Number.isSafeInteger(totalPending)) throw new RangeError("El total pendiente excede el valor permitido");
+  return {
+    participantsPending: fromCents(participantsPending),
+    salesPending: fromCents(salesPending),
+    totalPending: fromCents(totalPending)
   };
 }
 

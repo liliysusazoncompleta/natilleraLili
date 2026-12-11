@@ -29,7 +29,7 @@ import {
   saveSettlement
 } from "./liquidation.js";
 import { normalizeLiquidationConfig } from "./liquidation-distribution.js";
-import { allocateInitialSalePayment, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, inspectActivityClosure, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials } from "./activity-finance.js";
+import { allocateInitialSalePayment, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, inspectActivityClosure, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials, summarizeActivityReceivables } from "./activity-finance.js";
 import { activitySalesScope, canManageActivitySales } from "./activity-sales-access.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
@@ -1944,7 +1944,7 @@ app.get("/api/actividades", requirePermission("actividades", "consultar"), async
         orderBy: { date: "desc" },
         include: {
           vigencia: true,
-          sales: { select: { quantity: true, unitCost: true, unitPrice: true } },
+          sales: { select: { quantity: true, unitCost: true, unitPrice: true, payments: { select: { amount: true } } } },
           participants: {
             include: {
               member: true,
@@ -1996,7 +1996,7 @@ app.get("/api/actividades", requirePermission("actividades", "consultar"), async
         ...activityWithoutSales,
         closedAt: closedAtByActivityId.get(activity.id) || null,
         ...(req.user.role === "ADMINISTRADOR"
-          ? { financialSummary: summarizeActivityFinancials(activity, sales || []) }
+          ? { financialSummary: { ...summarizeActivityFinancials(activity, sales || []), ...summarizeActivityReceivables(activity) } }
           : {}),
         participants: req.user.role === "SOCIO"
           ? participants.filter((participant) => participant.memberId === req.memberId)
@@ -4328,23 +4328,24 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
       ]);
     } else if (reportId === "activity-financials") {
       title = "Ingresos, costos y ganancias por actividad";
-      columns = ["Actividad", "Fecha", "Ingresos actividad", "Gastos actividad", "Ganancia actividad", "Ingresos por ventas", "Costos de ventas", "Ganancia ventas", "Ingresos totales", "Costos totales", "Ganancia total"];
-      columnFields = ["activityName", "activityDate", "directIncome", "directCosts", "activityGain", "salesIncome", "salesCosts", "salesGain", "totalIncome", "totalCosts", "activityGain"];
+      columns = ["Actividad", "Fecha", "Ingresos actividad", "Gastos actividad", "Ganancia actividad", "Ingresos por ventas", "Costos de ventas", "Ganancia ventas", "Ingresos totales", "Costos totales", "Ganancia total", "Pendiente participantes", "Pendiente ventas", "Total adeudado"];
+      columnFields = ["activityName", "activityDate", "directIncome", "directCosts", "activityGain", "salesIncome", "salesCosts", "salesGain", "totalIncome", "totalCosts", "activityGain", "participantsPending", "salesPending", "totalPending"];
       const activities = await prisma.activity.findMany({
         where: { deletedAt: null, ...vigenciaWhere },
-        include: { sales: true },
+        include: { participants: { include: { payments: { select: { amount: true } } } }, sales: { include: { payments: { select: { amount: true } } } } },
         orderBy: [{ date: "asc" }, { id: "asc" }]
       });
       const summaries = activities.map((activity) => ({
         activity,
-        ...summarizeActivityFinancials(activity, activity.sales)
+        ...summarizeActivityFinancials(activity, activity.sales),
+        ...summarizeActivityReceivables(activity)
       }));
-      rows = summaries.map(({ activity, directIncome, directCosts, activityGain, salesIncome, salesCosts, salesGain, totalIncome, totalCosts, gain }) => [
-        activity.name, activity.date, directIncome, directCosts, activityGain, salesIncome, salesCosts, salesGain, totalIncome, totalCosts, gain
+      rows = summaries.map(({ activity, directIncome, directCosts, activityGain, salesIncome, salesCosts, salesGain, totalIncome, totalCosts, gain, participantsPending, salesPending, totalPending }) => [
+        activity.name, activity.date, directIncome, directCosts, activityGain, salesIncome, salesCosts, salesGain, totalIncome, totalCosts, gain, participantsPending, salesPending, totalPending
       ]);
       rows.push([
         "Total general", "",
-        ...["directIncome", "directCosts", "activityGain", "salesIncome", "salesCosts", "salesGain", "totalIncome", "totalCosts", "gain"]
+        ...["directIncome", "directCosts", "activityGain", "salesIncome", "salesCosts", "salesGain", "totalIncome", "totalCosts", "gain", "participantsPending", "salesPending", "totalPending"]
           .map((field) => roundMoney(summaries.reduce((sum, item) => sum + item[field], 0)))
       ]);
     } else if (reportId === "personal") {
@@ -4485,6 +4486,13 @@ app.get("/api/reportes/:id/export", requirePermission("reportes", "consultar"), 
     const isReportFieldVisible = (field) => {
       const reportConfigured = reportConfiguredByModule.reportes?.[field];
       if (reportConfigured === false || (req.user.role !== "ADMINISTRADOR" && adminOnlyFieldNames.has(field))) return false;
+      if (reportId === "activity-financials" && ["participantsPending", "salesPending", "totalPending"].includes(field)) {
+        return Object.hasOwn(filterActivityFinancialSummary(
+          req.user.role,
+          { [field]: 0 },
+          reportConfiguredByModule.actividades || {}
+        ), field);
+      }
       const source = sourceFieldByReport[reportId]?.[field];
       if (!source) return true;
       const configured = reportConfiguredByModule[source[0]]?.[source[1]];

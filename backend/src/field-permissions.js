@@ -101,7 +101,10 @@ export function filterActivityFinancialSummary(role, summary, configured = {}) {
     salesGain: ["sales", "gain"],
     totalIncome: ["income", "sales"],
     totalCosts: ["costs", "sales"],
-    gain: ["income", "costs", "sales", "gain"]
+    gain: ["income", "costs", "sales", "gain"],
+    participantsPending: ["participants", "participantCost", "payments"],
+    salesPending: ["sales", "payments"],
+    totalPending: ["participants", "participantCost", "sales", "payments"]
   };
   return Object.fromEntries(Object.entries(summary).filter(([field]) =>
     dependencies[field]?.every((dependency) => configured[dependency] ?? defaultFieldVisibility(role, "actividades", dependency))
