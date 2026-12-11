@@ -201,6 +201,23 @@ export function summarizeActivityFinancials(activity, sales = []) {
   };
 }
 
+export function latestActivityClosureEvents(events) {
+  const latest = new Map();
+  for (const event of events) {
+    if (!latest.has(event.entityId)) latest.set(event.entityId, event);
+  }
+  return latest;
+}
+
+export function assertActivityCanReopen(vigenciaStatus, latestEvent) {
+  if (vigenciaStatus !== "ABIERTA") {
+    throw Object.assign(new Error("No se puede reabrir una actividad si la vigencia no está abierta"), { status: 409 });
+  }
+  if (latestEvent?.action !== "ACTIVITY_CLOSED") {
+    throw Object.assign(new Error("La actividad no está cerrada"), { status: 409 });
+  }
+}
+
 export function inspectActivityClosure(activity) {
   const financialSummary = summarizeActivityFinancials(activity, activity.sales || []);
   const participants = activity.participants || [];
@@ -224,12 +241,11 @@ export function inspectActivityClosure(activity) {
   const gainDifference = fromCents(Math.abs(distributableGainCents - assignedGainCents));
   const blockers = [];
   if (!participants.length) blockers.push("Registre al menos un participante.");
-  if (pendingParticipants.length) blockers.push("Hay saldos pendientes de participantes.");
-  if (pendingSales.length) blockers.push("Hay saldos pendientes de ventas.");
   if (gainDifference > 0) blockers.push("La ganancia asignada a participantes no coincide con la ganancia consolidada.");
   return {
     canClose: blockers.length === 0,
     blockers,
+    receivables: summarizeActivityReceivables(activity),
     participantCount: participants.length,
     pendingParticipants,
     pendingSales,

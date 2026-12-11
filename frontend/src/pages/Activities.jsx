@@ -52,6 +52,8 @@ export default function Activities() {
   const [closeValidation, setCloseValidation] = useState(null);
   const [closeConfirmation, setCloseConfirmation] = useState(false);
   const [closeObservations, setCloseObservations] = useState("");
+  const [reopenActivity, setReopenActivity] = useState(null);
+  const [reopenReason, setReopenReason] = useState("");
   const [participantsDialogOpen, setParticipantsDialogOpen] = useState(false);
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [salesActivity, setSalesActivity] = useState(null);
@@ -315,6 +317,25 @@ export default function Activities() {
     }
   }
 
+  async function confirmActivityReopen(event) {
+    event.preventDefault();
+    if (!reopenActivity || reopenReason.trim().length < 5) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.post(`/actividades/${reopenActivity.id}/reabrir`, { reason: reopenReason.trim() });
+      setNotice(`Actividad "${reopenActivity.name}" reabierta. La reapertura quedó registrada en auditoría.`);
+      setReopenActivity(null);
+      setReopenReason("");
+      await load();
+    } catch (err) {
+      setError(err.response?.data?.error || "No fue posible reabrir la actividad");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <Box>
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 3, gap: 2 }}>
@@ -388,6 +409,13 @@ export default function Activities() {
                           <Button size="small" color="error" onClick={() => removeActivity(activity)}>Eliminar</Button>
                           <Button size="small" color="warning" onClick={() => openActivityClosure(activity)}>Cerrar Actividad</Button>
                         </>
+                      )}
+                      {isAdmin && activity.closedAt && activity.vigencia?.status === "ABIERTA" && (
+                        <Button size="small" color="warning" onClick={() => {
+                          setError("");
+                          setReopenReason("");
+                          setReopenActivity(activity);
+                        }}>Reabrir actividad</Button>
                       )}
                     </TableCell>
                   </TableRow>
@@ -496,7 +524,17 @@ export default function Activities() {
             </Alert>
           )}
         </DialogContent>
-        <DialogActions><Button onClick={() => setParticipantsDialogOpen(false)}>Cerrar</Button></DialogActions>
+        <DialogActions>
+          {isAdmin && selectedActivity?.closedAt && selectedActivity.vigencia?.status === "ABIERTA" && (
+            <Button color="warning" onClick={() => {
+              setParticipantsDialogOpen(false);
+              setError("");
+              setReopenReason("");
+              setReopenActivity(selectedActivity);
+            }}>Reabrir actividad</Button>
+          )}
+          <Button onClick={() => setParticipantsDialogOpen(false)}>Cerrar</Button>
+        </DialogActions>
       </Dialog>
 
       <Dialog open={paymentDialogOpen} onClose={() => !saving && setPaymentDialogOpen(false)} fullWidth maxWidth="sm">
@@ -591,28 +629,37 @@ export default function Activities() {
           </Alert>
           {closeValidation && <>
             {closeValidation.canClose
-              ? <Alert severity="success">Validación financiera aprobada: no hay saldos pendientes y las ganancias coinciden.</Alert>
+              ? <Alert severity="success">Las ganancias asignadas coinciden con la ganancia consolidada.</Alert>
               : <Alert severity="error">{closeValidation.blockers.join(" ")}</Alert>}
+            <Typography>Fecha: <strong>{formatDateValue(closeValidation.activityDate, { dateOnly: true })}</strong> · Estado: <strong>Abierta</strong></Typography>
             <Typography>Participantes: <strong>{closeValidation.participantCount}</strong></Typography>
             <Typography>
               Ingresos actividad: <strong>{currency.format(Number(closeValidation.financialSummary.directIncome))}</strong> ·
               Gastos actividad: <strong>{currency.format(Number(closeValidation.financialSummary.directCosts))}</strong> ·
-              Ganancia actividad: <strong>{currency.format(Number(closeValidation.financialSummary.activityGain))}</strong>
+              <FinancialHeading label="Ganancia actividad" help={financialHelp.activity} />: <strong>{currency.format(Number(closeValidation.financialSummary.activityGain))}</strong>
             </Typography>
             <Typography>
               Ingresos ventas: <strong>{currency.format(Number(closeValidation.financialSummary.salesIncome))}</strong> ·
               Costos ventas: <strong>{currency.format(Number(closeValidation.financialSummary.salesCosts))}</strong> ·
-              Ganancia ventas: <strong>{currency.format(Number(closeValidation.financialSummary.salesGain))}</strong>
+              <FinancialHeading label="Ganancia ventas" help={financialHelp.sales} />: <strong>{currency.format(Number(closeValidation.financialSummary.salesGain))}</strong>
             </Typography>
             <Typography>
-              Ganancia total consolidada: <strong>{currency.format(Number(closeValidation.financialSummary.gain))}</strong> ·
+              <FinancialHeading label="Ganancia total consolidada" help={financialHelp.total} />: <strong>{currency.format(Number(closeValidation.financialSummary.gain))}</strong> ·
               Ganancia asignada: <strong>{currency.format(Number(closeValidation.assignedGain))}</strong>
             </Typography>
+            <Typography>
+              Adeudado participantes: <strong>{financialAmount(closeValidation.receivables?.participantsPending)}</strong> ·
+              Adeudado ventas: <strong>{financialAmount(closeValidation.receivables?.salesPending)}</strong> ·
+              <FinancialHeading label="Total adeudado" help={financialHelp.pending} />: <strong>{financialAmount(closeValidation.receivables?.totalPending)}</strong>
+            </Typography>
+            {(closeValidation.pendingParticipants.length > 0 || closeValidation.pendingSales.length > 0) && (
+              <Alert severity="warning">Los saldos pendientes permanecerán registrados como cuentas por cobrar y se considerarán en la liquidación. Cerrar la actividad no elimina ni modifica las obligaciones.</Alert>
+            )}
             {closeValidation.pendingParticipants.length > 0 && (
-              <Alert severity="error">Saldos de participantes pendientes: {closeValidation.pendingParticipants.map((item) => `${item.name}: ${currency.format(item.balance)}`).join(" · ")}</Alert>
+              <Alert severity="warning">Saldos de participantes pendientes: {closeValidation.pendingParticipants.map((item) => `${item.name}: ${currency.format(item.balance)}`).join(" · ")}</Alert>
             )}
             {closeValidation.pendingSales.length > 0 && (
-              <Alert severity="error">Saldos de ventas pendientes: {closeValidation.pendingSales.map((item) => `${item.product}: ${currency.format(item.balance)}`).join(" · ")}</Alert>
+              <Alert severity="warning">Saldos de ventas pendientes: {closeValidation.pendingSales.map((item) => `${item.product}: ${currency.format(item.balance)}`).join(" · ")}</Alert>
             )}
           </>}
           <FormControlLabel
@@ -631,6 +678,23 @@ export default function Activities() {
             {saving ? "Cerrando..." : "Confirmar cierre"}
           </Button>
         </DialogActions>
+      </Dialog>
+      <Dialog open={Boolean(reopenActivity)} onClose={() => !saving && setReopenActivity(null)} fullWidth maxWidth="sm">
+        <Box component="form" onSubmit={confirmActivityReopen}>
+          <DialogTitle>Reabrir actividad: {reopenActivity?.name}</DialogTitle>
+          <DialogContent sx={{ display: "grid", gap: 2, pt: "16px !important" }}>
+            {error && <Alert severity="error">{error}</Alert>}
+            <Alert severity="warning">La actividad podrá modificarse nuevamente. La reapertura quedará registrada en auditoría.</Alert>
+            <TextField required multiline minRows={2} label="Motivo de reapertura" value={reopenReason}
+              inputProps={{ minLength: 5, maxLength: 500 }} onChange={(event) => setReopenReason(event.target.value)} />
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setReopenActivity(null)} disabled={saving}>Cancelar</Button>
+            <Button type="submit" variant="contained" color="warning" disabled={saving || reopenReason.trim().length < 5}>
+              {saving ? "Reabriendo..." : "Confirmar reapertura"}
+            </Button>
+          </DialogActions>
+        </Box>
       </Dialog>
       {salesActivity && <ActivitySales activity={salesActivity} isAdmin={isAdmin} onClose={() => setSalesActivity(null)} onChanged={load} />}
     </Box>
