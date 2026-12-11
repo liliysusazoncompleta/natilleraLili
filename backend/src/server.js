@@ -29,7 +29,7 @@ import {
   saveSettlement
 } from "./liquidation.js";
 import { normalizeLiquidationConfig } from "./liquidation-distribution.js";
-import { allocateInitialSalePayment, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, inspectActivityClosure, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials, summarizeActivityReceivables } from "./activity-finance.js";
+import { allocateInitialSalePayment, assertActivityCanReopen, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateSaleTotals, inspectActivityClosure, latestActivityClosureEvents, normalizeOptionalActivityCost, participantBalanceWithoutPayment, saleWithBalance, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials, summarizeActivityReceivables } from "./activity-finance.js";
 import { activitySalesScope, canManageActivitySales } from "./activity-sales-access.js";
 import { validateVigenciaConfiguration } from "./vigencia-config.js";
 import { parseCalendarDate } from "./calendar-date.js";
@@ -277,11 +277,12 @@ async function assertActivityOpen(tx, activity) {
     error.status = 409;
     throw error;
   }
-  const closure = await tx.auditLog.findFirst({
-    where: { entity: "activity", entityId: activity.id, action: "ACTIVITY_CLOSED" },
-    select: { id: true }
+  const latest = await tx.auditLog.findFirst({
+    where: { entity: "activity", entityId: activity.id, action: { in: ["ACTIVITY_CLOSED", "ACTIVITY_REOPENED"] } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: { action: true }
   });
-  if (closure) {
+  if (latest?.action === "ACTIVITY_CLOSED") {
     const error = new Error("La actividad está cerrada y solo se permite su consulta histórica");
     error.status = 409;
     throw error;
@@ -1960,14 +1961,11 @@ app.get("/api/actividades", requirePermission("actividades", "consultar"), async
       prisma.activity.count({ where })
     ]);
     const closureEvents = items.length ? await prisma.auditLog.findMany({
-      where: { entity: "activity", action: "ACTIVITY_CLOSED", entityId: { in: items.map(({ id }) => id) } },
-      orderBy: { createdAt: "desc" },
-      select: { entityId: true, createdAt: true }
+      where: { entity: "activity", action: { in: ["ACTIVITY_CLOSED", "ACTIVITY_REOPENED"] }, entityId: { in: items.map(({ id }) => id) } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: { id: true, action: true, entityId: true, createdAt: true }
     }) : [];
-    const closedAtByActivityId = new Map();
-    for (const event of closureEvents) {
-      if (!closedAtByActivityId.has(event.entityId)) closedAtByActivityId.set(event.entityId, event.createdAt);
-    }
+    const latestEvents = latestActivityClosureEvents(closureEvents);
     const withBalances = items.map((activity) => {
       const { sales, ...activityWithoutSales } = activity;
       const equalGains = calculateActivityParticipantGains(
@@ -1994,7 +1992,7 @@ app.get("/api/actividades", requirePermission("actividades", "consultar"), async
       });
       return {
         ...activityWithoutSales,
-        closedAt: closedAtByActivityId.get(activity.id) || null,
+        closedAt: latestEvents.get(activity.id)?.action === "ACTIVITY_CLOSED" ? latestEvents.get(activity.id).createdAt : null,
         ...(req.user.role === "ADMINISTRADOR"
           ? { financialSummary: { ...summarizeActivityFinancials(activity, sales || []), ...summarizeActivityReceivables(activity) } }
           : {}),
@@ -2024,6 +2022,8 @@ app.get("/api/actividades/:id/cierre/validar", requirePermission("actividades", 
     res.set("Cache-Control", "private, no-store").json({
       activityId: activity.id,
       activityName: activity.name,
+      activityDate: activity.date,
+      status: "ABIERTA",
       ...inspectActivityClosure(activity)
     });
   } catch (error) {
@@ -2067,6 +2067,11 @@ app.post("/api/actividades/:id/cerrar", requirePermission("actividades", "editar
         totalCosts: validation.financialSummary.totalCosts,
         totalGain: validation.financialSummary.gain,
         assignedGain: validation.assignedGain,
+        participantsPending: validation.receivables.participantsPending,
+        salesPending: validation.receivables.salesPending,
+        totalPending: validation.receivables.totalPending,
+        pendingParticipants: validation.pendingParticipants,
+        pendingSales: validation.pendingSales,
         observations,
         operationalCompletenessConfirmed: true
       }, tx);
@@ -2075,6 +2080,40 @@ app.post("/api/actividades/:id/cerrar", requirePermission("actividades", "editar
     res.json(result);
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message, ...(error.closure ? { closure: error.closure } : {}) });
+    next(error);
+  }
+});
+
+app.post("/api/actividades/:id/reabrir", requirePermission("actividades", "editar"), requireAdmin, async (req, res, next) => {
+  try {
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+    if (reason.length < 5 || reason.length > 500) {
+      return res.status(400).json({ error: "Indique un motivo de reapertura entre 5 y 500 caracteres" });
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      const activity = await loadActivityClosureContext(tx, req.params.id);
+      if (!activity) { const error = new Error("Actividad no encontrada"); error.status = 404; throw error; }
+      const latest = await tx.auditLog.findFirst({
+        where: { entity: "activity", entityId: activity.id, action: { in: ["ACTIVITY_CLOSED", "ACTIVITY_REOPENED"] } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, action: true, createdAt: true }
+      });
+      assertActivityCanReopen(activity.vigencia.status, latest);
+      await recalculateActivityGains(tx, activity);
+      const reopenedAt = new Date();
+      await audit(req, "ACTIVITY_REOPENED", "activity", activity.id, {
+        reason,
+        activityName: activity.name,
+        previousStatus: "CERRADA",
+        newStatus: "ABIERTA",
+        previousClosureId: latest.id,
+        reopenedAt: reopenedAt.toISOString()
+      }, tx);
+      return { id: activity.id, status: "ABIERTA", reopenedAt };
+    }, { isolationLevel: "Serializable" });
+    res.json(result);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);
   }
 });

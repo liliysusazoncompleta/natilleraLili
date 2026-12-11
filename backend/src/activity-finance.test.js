@@ -1,6 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { allocateInitialSalePayment, calculateActivityExpenseTotal, calculateActivityGains, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateParticipantIncome, calculateSaleTotals, calculateActivityTotals, inspectActivityClosure, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials, summarizeActivityReceivables } from "./activity-finance.js";
+import { allocateInitialSalePayment, assertActivityCanReopen, calculateActivityExpenseTotal, calculateActivityGains, calculateActivityParticipantGains, calculateActivityProfit, calculateParticipantBalance, calculateParticipantIncome, calculateSaleTotals, calculateActivityTotals, inspectActivityClosure, latestActivityClosureEvents, normalizeOptionalActivityCost, participantBalanceWithoutPayment, pendingSaleDebts, snapshotSaleProduct, summarizeActivityFinancials, summarizeActivityReceivables } from "./activity-finance.js";
+
+test("activity reopen requires a closed activity and an open vigencia", () => {
+  assert.doesNotThrow(() => assertActivityCanReopen("ABIERTA", { action: "ACTIVITY_CLOSED" }));
+  assert.throws(() => assertActivityCanReopen("LIQUIDADA", { action: "ACTIVITY_CLOSED" }), { status: 409 });
+  assert.throws(() => assertActivityCanReopen("CERRADA", { action: "ACTIVITY_CLOSED" }), { status: 409 });
+  assert.throws(() => assertActivityCanReopen("ABIERTA", { action: "ACTIVITY_REOPENED" }), { status: 409 });
+  assert.throws(() => assertActivityCanReopen("ABIERTA", null), { status: 409 });
+});
+
+test("activity closure status follows the latest close or reopen event", () => {
+  const closedAt = new Date("2026-01-01T10:00:00Z");
+  const reopenedAt = new Date("2026-01-02T10:00:00Z");
+  const closedAgainAt = new Date("2026-01-03T10:00:00Z");
+  const events = [
+    { id: "close-2", entityId: "first", action: "ACTIVITY_CLOSED", createdAt: closedAgainAt },
+    { id: "reopen-1", entityId: "first", action: "ACTIVITY_REOPENED", createdAt: reopenedAt },
+    { id: "close-1", entityId: "first", action: "ACTIVITY_CLOSED", createdAt: closedAt },
+    { id: "reopen-2", entityId: "second", action: "ACTIVITY_REOPENED", createdAt: reopenedAt },
+    { id: "close-3", entityId: "second", action: "ACTIVITY_CLOSED", createdAt: closedAt }
+  ];
+  const latest = latestActivityClosureEvents(events);
+  assert.equal(latest.get("first").action, "ACTIVITY_CLOSED");
+  assert.equal(latest.get("first").createdAt, closedAgainAt);
+  assert.equal(latest.get("second").action, "ACTIVITY_REOPENED");
+});
 
 test("participant income uses registered participant count and exact cents", () => {
   assert.equal(calculateParticipantIncome("150000.00", 12), 1800000);
@@ -194,7 +219,7 @@ test("activity gain allocation uses current direct and sale income and costs", (
   ]);
 });
 
-test("activity closure requires no pending balances and reconciled participant gains", () => {
+test("activity closure allows pending balances but requires reconciled participant gains", () => {
   const closedReady = inspectActivityClosure({
     income: "100.00", costs: "20.00", participantCost: "10.00",
     participants: [{ memberId: "member-1", gain: "96.00", payments: [{ amount: "10.00" }] }],
@@ -214,7 +239,18 @@ test("activity closure requires no pending balances and reconciled participant g
   assert.equal(blocked.pendingParticipants[0].balance, 10);
   assert.equal(blocked.pendingSales[0].balance, 15);
   assert.equal(blocked.gainDifference, 6);
-  assert.equal(blocked.blockers.length, 3);
+  assert.equal(blocked.blockers.length, 1);
+
+  const pending = inspectActivityClosure({
+    income: "100.00", costs: "20.00", participantCost: "10.00",
+    participants: [{ memberId: "member-1", gain: "96.00", payments: [] }],
+    sales: [{ id: "sale-1", memberId: "member-2", product: "Producto", quantity: 2, unitCost: "2.00", unitPrice: "10.00", payments: [{ amount: "5.00" }] }]
+  });
+  assert.equal(pending.canClose, true);
+  assert.equal(pending.pendingParticipants[0].balance, 10);
+  assert.equal(pending.pendingSales[0].balance, 15);
+  assert.deepEqual(pending.receivables, { participantsPending: 10, salesPending: 15, totalPending: 25 });
+  assert.deepEqual(pending.blockers, []);
 
   const loss = inspectActivityClosure({
     income: "10.00", costs: "20.00", participantCost: "0.00",
